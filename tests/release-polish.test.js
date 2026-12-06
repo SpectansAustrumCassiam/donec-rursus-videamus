@@ -637,6 +637,77 @@ test('fetchAsset(resumable:true) resumes valid Range 206 with strong ETag/If-Ran
     const noValBuf = await fetchAsset(noValUrl, '无标记重试', { storeInCache: true, resumable: true });
     assert.equal(noValCalls, 2);
     assert.deepEqual([...new Uint8Array(noValBuf)], [7, 8, 9, 10]);
+
+    // Case 4: Unexpected 206 when NO Range was sent (both default path and resumable:true) must be rejected & retried
+    for (const mode of [{ resumable: false }, { resumable: true }]) {
+      let unexpCalls = 0;
+      globalThis.fetch = async () => {
+        unexpCalls++;
+        if (unexpCalls === 1) {
+          return new Response(new Uint8Array([2, 3]), {
+            status: 206,
+            headers: { 'content-range': 'bytes 1-2/4', 'content-length': '2' },
+          });
+        }
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-length': '4', etag: '"ok"' },
+        });
+      };
+      const u = `http://localhost/models/unexp206-${mode.resumable}.glb`;
+      const buf = await fetchAsset(u, '非预期206', { storeInCache: true, expectedBytes: 4, ...mode });
+      assert.equal(unexpCalls, 2, `resumable=${mode.resumable} must reject unexpected 206 and retry`);
+      assert.deepEqual([...new Uint8Array(buf)], [1, 2, 3, 4]);
+      assert.deepEqual([...new Uint8Array(await readCachedAsset(u))], [1, 2, 3, 4]);
+    }
+
+    // Case 5: expectedBytes mismatch (server returns 200 with shorter body) must NOT cache & must retry
+    let expCalls = 0;
+    globalThis.fetch = async () => {
+      expCalls++;
+      const data = expCalls === 1 ? new Uint8Array([1, 2]) : new Uint8Array([1, 2, 3, 4]);
+      return new Response(data, { status: 200, headers: { 'content-length': String(data.byteLength) } });
+    };
+    const expUrl = 'http://localhost/models/expected-bytes.glb';
+    await fetchAsset(expUrl, '预期长度校验', { discardBody: true, storeInCache: true, expectedBytes: 4 });
+    assert.equal(expCalls, 2);
+    assert.deepEqual([...new Uint8Array(await readCachedAsset(expUrl))], [1, 2, 3, 4]);
+
+    // Case 6: Pages-like flow — first gzip+weak-ETag drops -> retry sends Range: bytes=0- -> gets strong ETag 206 -> drops -> resumes via Range: bytes=2- + If-Range
+    let pagesCalls = 0;
+    const pagesRanges = [];
+    globalThis.fetch = async (_url, init = {}) => {
+      pagesCalls++;
+      pagesRanges.push({ range: init.headers?.Range || null, ifRange: init.headers?.['If-Range'] || null });
+      if (pagesCalls === 1) {
+        const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([9])); } });
+        return new Response(s, {
+          status: 200,
+          headers: { 'content-encoding': 'gzip', etag: 'W/"weak-fox"' },
+        });
+      }
+      if (pagesCalls === 2) {
+        const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1, 2])); } });
+        return new Response(s, {
+          status: 206,
+          headers: { 'content-range': 'bytes 0-3/4', 'content-length': '4', etag: '"strong-fox"' },
+        });
+      }
+      const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([3, 4])); c.close(); } });
+      return new Response(s, {
+        status: 206,
+        headers: { 'content-range': 'bytes 2-3/4', 'content-length': '2', etag: '"strong-fox"' },
+      });
+    };
+    const pagesUrl = 'http://localhost/models/pages-fox.glb';
+    await fetchAsset(pagesUrl, 'Pages弱标记转强标记续传', { discardBody: true, storeInCache: true, expectedBytes: 4 });
+    assert.equal(pagesCalls, 3);
+    assert.deepEqual(pagesRanges, [
+      { range: null, ifRange: null },
+      { range: 'bytes=0-', ifRange: null },
+      { range: 'bytes=2-', ifRange: '"strong-fox"' },
+    ]);
+    assert.deepEqual([...new Uint8Array(await readCachedAsset(pagesUrl))], [1, 2, 3, 4]);
   } finally {
     setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
     globalThis.fetch = prevFetch;

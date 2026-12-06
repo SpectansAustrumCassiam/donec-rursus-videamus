@@ -32,7 +32,11 @@ function createFakeCacheStorage({ failPutPredicate = null } = {}) {
             err.name = 'QuotaExceededError';
             throw err;
           }
-          store.set(key, response.clone());
+          const body = await response.arrayBuffer();
+          store.set(key, new Response(body, { status: response.status, headers: response.headers }));
+        },
+        async delete(key) {
+          return store.delete(key);
         },
         async keys() {
           return [...store.keys()].map((url) => ({ url }));

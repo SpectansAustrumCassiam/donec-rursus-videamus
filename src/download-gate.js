@@ -196,6 +196,7 @@ export async function runDownloadGate({
               asBlob: false,
               storeInCache: true,
               discardBody: true,
+              expectedBytes: item.bytes,
               onProgress(received, contentLength) {
                 if (contentLength > 0) state.itemTotal.set(item.url, Math.max(item.bytes, contentLength));
                 state.itemLoaded.set(item.url, received);
