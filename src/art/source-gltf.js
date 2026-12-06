@@ -38,6 +38,10 @@ export function setModelTimeouts({ responseMs, stallMs } = {}) {
   if (Number.isFinite(stallMs) && stallMs > 0) timeoutConfig.stallMs = stallMs;
 }
 
+export function getModelTimeouts() {
+  return { ...timeoutConfig };
+}
+
 export function withTimeout(promise, label = '资源', ms = timeoutConfig.responseMs) {
   let timer;
   return Promise.race([
@@ -165,12 +169,114 @@ async function streamResponseToCache(url, response, label, controller, onProgres
   return null;
 }
 
+const RETRY_BACKOFF_MS = [300, 800, 1800, 3500];
+
+function parseContentRangeTotal(header) {
+  if (!header) return 0;
+  const m = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(header);
+  if (!m) return 0;
+  const total = m[3] === '*' ? 0 : Number(m[3]);
+  return Number.isFinite(total) ? total : 0;
+}
+
+// 弱网断流后的 HTTP Range 字节级断点续传：保留已收到分片，通过 Range: bytes=<offset>- 续传剩余字节，
+// 若服务器不支持 206 返回 200 则自动回退从 0 续传，最终完整性校验后再写入缓存。
+async function fetchResumableAsset(url, label, { refresh = false, onProgress = null, storeInCache = true, discardBody = false, asBlob = false } = {}) {
+  const chunks = [];
+  let offset = 0;
+  let totalLength = 0;
+  let contentType = '';
+
+  for (let retry = 0; ; retry++) {
+    const controller = new AbortController();
+    try {
+      const fresh = (refresh || retry > 0) && offset === 0;
+      const requestUrl = fresh ? url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now() : url;
+      const headers = {};
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      const response = await withTimeout(
+        fetch(requestUrl, { cache: fresh ? 'reload' : 'default', headers, signal: controller.signal }),
+        label,
+      );
+      if (!response.ok) {
+        const error = new Error(`${label}: HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      if (!contentType) contentType = response.headers.get('content-type') || '';
+      if (offset > 0 && response.status === 200) {
+        // 服务器不支持 Range，回退从 0 重新接收
+        chunks.length = 0;
+        offset = 0;
+        totalLength = 0;
+      }
+      if (response.status === 206) {
+        const rangeTotal = parseContentRangeTotal(response.headers.get('content-range'));
+        if (rangeTotal > 0) totalLength = rangeTotal;
+      } else {
+        const cl = Number(response.headers.get('content-length'));
+        const enc = response.headers.get('content-encoding');
+        if ((!enc || enc === 'identity') && cl > 0 && Number.isInteger(cl)) totalLength = cl;
+      }
+
+      if (!response.body?.getReader) {
+        const buf = new Uint8Array(await withTimeout(response.arrayBuffer(), label, timeoutConfig.stallMs));
+        chunks.push(buf);
+        offset += buf.byteLength;
+        onProgress?.(offset, Math.max(totalLength, offset));
+      } else {
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await withTimeout(reader.read(), label, timeoutConfig.stallMs);
+            if (done) break;
+            if (!value?.byteLength) continue;
+            chunks.push(value);
+            offset += value.byteLength;
+            onProgress?.(offset, Math.max(totalLength, offset));
+          }
+        } catch (err) {
+          controller.abort();
+          reader.cancel().catch(() => {});
+          throw err;
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+      }
+
+      if (totalLength > 0 && offset < totalLength) {
+        const incomplete = new Error(`${label}: 传输不完整 (${offset}/${totalLength})`);
+        incomplete.isUpstreamStreamError = true;
+        throw incomplete;
+      }
+      break;
+    } catch (error) {
+      controller.abort();
+      const transient = !error?.status || error.status === 408 || error.status === 429 || error.status >= 500;
+      if (!transient || retry >= RETRY_BACKOFF_MS.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, RETRY_BACKOFF_MS[retry]));
+    }
+  }
+
+  const merged = new Uint8Array(offset);
+  let pos = 0;
+  for (const chunk of chunks) { merged.set(chunk, pos); pos += chunk.byteLength; }
+  chunks.length = 0;
+  const buffer = merged.buffer;
+  if (storeInCache) {
+    await writeCachedAsset(url, buffer, contentType);
+  }
+  if (discardBody) return null;
+  return asBlob ? new Blob([buffer], { type: contentType }) : buffer;
+}
+
 export async function fetchAsset(url, label, {
   refresh = false,
   asBlob = false,
   onProgress = null,
   storeInCache = true,
   discardBody = false,
+  resumable = false,
 } = {}) {
   if (!refresh && !discardBody) {
     const tCache = performance.now();
@@ -183,36 +289,38 @@ export async function fetchAsset(url, label, {
     }
   }
 
-  for (let attempt = 0; ; attempt++) {
-    const controller = new AbortController();
-    try {
-      const fresh = refresh || attempt > 0;
-      const requestUrl = fresh ? url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now() : url;
-      const response = await withTimeout(
-        fetch(requestUrl, { cache: fresh ? 'reload' : 'default', signal: controller.signal }), label,
-      );
-      if (!response.ok) {
-        const error = new Error(`${label}: HTTP ${response.status}`);
-        error.status = response.status;
-        throw error;
-      }
-      // 预下载模式且缓存可写时直接流式写入 Cache Storage，避免 55 MB JS 双拷贝
-      if (discardBody && storeInCache && response.body?.getReader && !isCacheWriteLimited()) {
-        return await streamResponseToCache(url, response, label, controller, onProgress);
-      }
-      const contentType = response.headers.get('content-type') || '';
-      const buffer = await readResponse(response, label, controller, onProgress);
-      if (storeInCache) {
-        await writeCachedAsset(url, buffer, contentType);
-      }
-      if (discardBody) return null;
-      return asBlob ? new Blob([buffer], { type: contentType }) : buffer;
-    } catch (error) {
-      controller.abort();
-      const transient = !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
-      if (attempt || !transient) throw error;
-      await new Promise(resolve => setTimeout(resolve, 300));
+  if (resumable) {
+    return fetchResumableAsset(url, label, { refresh, onProgress, storeInCache, discardBody, asBlob });
+  }
+
+  // 首轮走零拷贝流式直写（低内存快路径）；若首轮发生弱网断流/超时，后续重试切入 HTTP Range 字节级续传
+  const controller = new AbortController();
+  try {
+    const requestUrl = refresh ? url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now() : url;
+    const response = await withTimeout(
+      fetch(requestUrl, { cache: refresh ? 'reload' : 'default', signal: controller.signal }), label,
+    );
+    if (!response.ok) {
+      const error = new Error(`${label}: HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
+    if (discardBody && storeInCache && response.body?.getReader && !isCacheWriteLimited()) {
+      return await streamResponseToCache(url, response, label, controller, onProgress);
+    }
+    const contentType = response.headers.get('content-type') || '';
+    const buffer = await readResponse(response, label, controller, onProgress);
+    if (storeInCache) {
+      await writeCachedAsset(url, buffer, contentType);
+    }
+    if (discardBody) return null;
+    return asBlob ? new Blob([buffer], { type: contentType }) : buffer;
+  } catch (error) {
+    controller.abort();
+    const transient = !error?.status || error.status === 408 || error.status === 429 || error.status >= 500;
+    if (!transient) throw error;
+    await new Promise(resolve => setTimeout(resolve, RETRY_BACKOFF_MS[0]));
+    return fetchResumableAsset(url, label, { refresh: true, onProgress, storeInCache, discardBody, asBlob });
   }
 }
 

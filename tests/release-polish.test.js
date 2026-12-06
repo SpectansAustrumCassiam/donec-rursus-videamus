@@ -9,6 +9,9 @@ import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
 import { runDownloadGate } from '../src/download-gate.js';
 import { clearGameAssetCache, isCacheWriteLimited, readCachedAsset, resetCacheWriteLimit, writeCachedAsset } from '../src/asset-cache.js';
 import { ensureLetterFont } from '../src/art/letter-font.js';
+import { downloadAndUnpackLosslessPack } from '../src/lossless-pack.js';
+import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SPOILER_WORDS = ['龙椅', '狐狸', '程野', '银鱼', '土豆', '老屋', '园林', '空水', '工具箱', '雪景', '江岸', '暴雨'];
@@ -518,5 +521,177 @@ test('Story Guange letter font loads from dedicated cache under repo subpath wit
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
     globalThis.FontFace = prevFontFace;
+  }
+});
+
+test('fetchAsset resumes mid-stream drop via HTTP Range 206 without discarding received bytes', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const stored = new Map();
+  const rangeHeaders = [];
+  const fullPayload = new Uint8Array([10, 20, 30, 40, 50, 60]);
+  let calls = 0;
+
+  try {
+    globalThis.document = { baseURI: 'http://localhost/' };
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+    globalThis.caches = {
+      async open() {
+        return {
+          async keys() { return [...stored.keys()].map(url => ({ url })); },
+          async match(key) {
+            const buf = stored.get(typeof key === 'string' ? key : key.url);
+            return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+          },
+          async put(key, response) {
+            stored.set(typeof key === 'string' ? key : key.url, new Uint8Array(await response.arrayBuffer()));
+          },
+          async delete(key) { return stored.delete(typeof key === 'string' ? key : key.url); },
+        };
+      },
+      async keys() { return []; },
+      async delete() { return true; },
+    };
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+    setModelTimeouts({ responseMs: 1000, stallMs: 30 });
+
+    globalThis.fetch = async (_url, init = {}) => {
+      calls++;
+      const range = init.headers?.Range || null;
+      rangeHeaders.push(range);
+      if (calls === 1) {
+        const s = new ReadableStream({
+          start(c) { c.enqueue(fullPayload.subarray(0, 3)); },
+        });
+        return new Response(s, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream', 'content-length': '6', 'accept-ranges': 'bytes' },
+        });
+      }
+      assert.equal(range, 'bytes=3-', 'retry must resume from exact byte offset 3');
+      const s = new ReadableStream({
+        start(c) { c.enqueue(fullPayload.subarray(3)); c.close(); },
+      });
+      return new Response(s, {
+        status: 206,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': '3',
+          'content-range': 'bytes 3-5/6',
+        },
+      });
+    };
+
+    const url = 'http://localhost/models/range-resume.glb';
+    await fetchAsset(url, '续传测试', { discardBody: true, storeInCache: true, resumable: true });
+    assert.equal(calls, 2);
+    assert.deepEqual(rangeHeaders, [null, 'bytes=3-']);
+    assert.equal(isCacheWriteLimited(), false);
+    const cached = await readCachedAsset(url);
+    assert.deepEqual([...new Uint8Array(cached)], [...fullPayload]);
+  } finally {
+    setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('lossless pack streams through DecompressionStream with Range resume and exact SHA-256 match', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const aBytes = Buffer.from('A'.repeat(4096) + 'dragon-throne-tail');
+  const bBytes = Buffer.from('B'.repeat(2048) + 'toolbox-tail');
+  const packBuf = gzipSync(Buffer.concat([aBytes, bBytes]), { level: 9 });
+  const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+  const stored = new Map();
+  const cachedSet = new Set();
+  let calls = 0;
+  const splitAt = Math.floor(packBuf.byteLength / 2);
+
+  try {
+    globalThis.document = { baseURI: 'http://localhost/' };
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+    globalThis.caches = {
+      async open() {
+        return {
+          async keys() { return [...stored.keys()].map(url => ({ url })); },
+          async match(key) {
+            const buf = stored.get(typeof key === 'string' ? key : key.url);
+            return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+          },
+          async put(key, response) {
+            stored.set(typeof key === 'string' ? key : key.url, new Uint8Array(await response.arrayBuffer()));
+          },
+          async delete(key) { return stored.delete(typeof key === 'string' ? key : key.url); },
+        };
+      },
+      async keys() { return []; },
+      async delete() { return true; },
+    };
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+    setModelTimeouts({ responseMs: 1000, stallMs: 30 });
+
+    globalThis.fetch = async (_url, init = {}) => {
+      calls++;
+      if (calls === 1) {
+        const s = new ReadableStream({
+          start(c) { c.enqueue(new Uint8Array(packBuf.subarray(0, splitAt))); },
+        });
+        return new Response(s, {
+          status: 200,
+          headers: { 'content-length': String(packBuf.byteLength), 'accept-ranges': 'bytes' },
+        });
+      }
+      assert.equal(init.headers?.Range, `bytes=${splitAt}-`);
+      const rest = packBuf.subarray(splitAt);
+      const s = new ReadableStream({
+        start(c) { c.enqueue(new Uint8Array(rest)); c.close(); },
+      });
+      return new Response(s, {
+        status: 206,
+        headers: {
+          'content-length': String(rest.byteLength),
+          'content-range': `bytes ${splitAt}-${packBuf.byteLength - 1}/${packBuf.byteLength}`,
+        },
+      });
+    };
+
+    const urlA = 'http://localhost/models/a.glb';
+    const urlB = 'http://localhost/models/b.glb';
+    const res = await downloadAndUnpackLosslessPack({
+      packUrl: 'http://localhost/assets/core-lossless-pack.gz',
+      packBytes: packBuf.byteLength,
+      entries: [
+        { path: 'models/a.glb', bytes: aBytes.byteLength, contentType: 'model/gltf-binary' },
+        { path: 'models/b.glb', bytes: bBytes.byteLength, contentType: 'model/gltf-binary' },
+      ],
+      urlByPath: new Map([['models/a.glb', urlA], ['models/b.glb', urlB]]),
+      cachedSet,
+    });
+
+    assert.equal(calls, 2);
+    assert.equal(res.unpackedCount, 2);
+    assert.equal(res.quotaExceeded, false);
+    assert.equal(isCacheWriteLimited(), false);
+    assert.equal(sha(Buffer.from(await readCachedAsset(urlA))), sha(aBytes));
+    assert.equal(sha(Buffer.from(await readCachedAsset(urlB))), sha(bBytes));
+  } finally {
+    setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
   }
 });
