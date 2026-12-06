@@ -14,9 +14,11 @@ export function createCupJourney({ persistent = true, storage } = {}) {
       if (Array.isArray(saved?.colors)) {
         const savedColors = [...new Set(saved.colors.filter(isColor))];
         const last = savedColors.at(-1);
-        if (last && (saved.scene === destinations[last] || saved.scene === endings[last]) ||
-            (saved.scene === 'storm_island' || saved.scene === 'ending') && savedColors.length === 3 ||
-            saved.scene === 'kongshui' && savedColors.length < 3) {
+        // A completed playthrough stays on the end card in its own tab,
+        // but opening the game again begins a fresh trip.
+        if ((last && (saved.scene === destinations[last] || saved.scene === endings[last])) ||
+            (saved.scene === 'storm_island' && savedColors.length === 3) ||
+            (saved.scene === 'kongshui' && savedColors.length < 3)) {
           colors = savedColors;
           scene = saved.scene;
         }

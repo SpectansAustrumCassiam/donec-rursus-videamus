@@ -5,7 +5,7 @@ const BLACK_START = 5.5;
 const BLACK_END = 8.65;
 const MESSAGE_END = 12.75;
 
-export function createIslandFinale({ player, hud, goTo, cupJourney }, fox, ground) {
+export function createIslandFinale({ player, hud, goTo }, fox, ground) {
   // The raised part of the existing stone path, where the first door stood.
   const crest = new Vector3(0, ground(0, -3.35), -3.35);
   const eye = new Vector3(-2.25, crest.y + 1.45, crest.z + 3.25);
@@ -19,7 +19,6 @@ export function createIslandFinale({ player, hud, goTo, cupJourney }, fox, groun
     start() {
       if (elapsed !== null) return;
       elapsed = 0;
-      cupJourney.finish();
       player.clearInput();
       player.enabled = false;
       player.position.copy(crest);
