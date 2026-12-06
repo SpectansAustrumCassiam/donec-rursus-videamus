@@ -7,6 +7,7 @@ import { GardenBatch, grainMaterial, ink, mixInk, randomSource } from './garden-
 import { createKongshuiMist } from './kongshui-mist.js';
 import { createKongshuiThrone } from './kongshui-throne.js';
 import { createBranchPortal, returnToKongshui } from './cup-branch-end.js';
+import { prepareModels } from './source-gltf.js';
 
 export const GARDEN_EXIT_X = 9;
 export const GARDEN_EXIT_Z = -50;
@@ -20,6 +21,7 @@ const DECK_END = FAR_BANK - .65;
 const DECK_LENGTH = DECK_START - DECK_END;
 const DECK_HALF_WIDTH = 1.22;
 const THRONE = new T.Vector3(PATH_X, 0, -90);
+const THRONE_STATUS_RANGE = 10.5;
 const BOX = new T.Vector3(7.62, .008, -63.87);
 
 const clamp01 = x => T.MathUtils.clamp(x, 0, 1);
@@ -296,7 +298,7 @@ function bridgeStars(scene, reducedMotion) {
 }
 
 export function createGardenExit(scene, context, { cameraObstacles, createWater, stoneMaterial }) {
-  const { player, hud, reducedMotion, cupJourney, goTo } = context;
+  const { player, hud, renderer, reducedMotion, cupJourney, goTo } = context;
   buildBanks(scene, stoneMaterial);
   const river = createWater(scene, { reducedMotion, flow: true, pond: {
     outline: [[-70, FAR_BANK], [70, FAR_BANK], [70, NEAR_BANK], [-70, NEAR_BANK]],
@@ -306,7 +308,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
   const rainbow = buildRainbow(scene, reducedMotion);
   const updateStars = bridgeStars(scene, reducedMotion);
   const mist = createKongshuiMist(scene, { center: THRONE, royal: true });
-  let clock = 0, opened = false, disposed = false;
+  let clock = 0, opened = false, disposed = false, showingThroneLoading = false;
   let boxPhase = null, meal = null, lid, closed, fullyOpen;
   const travel = createGardenRiverWalk(() => opened);
   const eating = createGardenEatAnimation(reducedMotion);
@@ -325,7 +327,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
   const throne = portal ? null : createKongshuiThrone(scene, {
     center: THRONE, player, eatenCups: new Set(cupJourney.eatenCups), isBusy: () => Boolean(boxPhase || meal),
     onStartEat(entry) {
-      if (!throne.isLoaded() || !entry.loaded) return;
+      if (!throne.isReady() || !entry.loaded) return;
       const waypoints = [];
       const { x,z } = player.position;
       if (z > throne.getStairFrontZ() || Math.abs(x-THRONE.x) > .22) {
@@ -482,6 +484,23 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       clock += delta;
       river.update(delta);
       mist.update(delta);
+      if (throne) {
+        const throneGpuReady = throne.prepareGpu(renderer);
+        if (active && !boxPhase && !meal) {
+          const distToThrone = Math.hypot(player.position.x - THRONE.x, player.position.z - THRONE.z);
+          if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
+            const modelsReady = prepareModels(hud, throne.loads);
+            if (modelsReady) hud.setSceneLoading('正在准备龙椅画面…', null);
+            showingThroneLoading = true;
+          } else if (showingThroneLoading) {
+            hud.setSceneLoading(null);
+            showingThroneLoading = false;
+          }
+        } else if (showingThroneLoading) {
+          hud.setSceneLoading(null);
+          showingThroneLoading = false;
+        }
+      }
       if (active && boxPhase) {
         boxPhase.time += delta;
         const time = boxPhase.time;
@@ -499,6 +518,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
     },
     dispose() {
       disposed = true;
+      if (showingThroneLoading) hud.setSceneLoading(null);
       portal?.dispose();
       throne?.dispose();
       river.dispose();

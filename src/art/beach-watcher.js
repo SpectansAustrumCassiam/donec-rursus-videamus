@@ -63,7 +63,6 @@ function relaxStandingArms(model) {
 export function createWatcher({ onLoaded, onError } = {}) {
   const root = new Group();
   const loader = new GLTFLoader();
-  const url = import.meta.env.BASE_URL + 'models/程野model.glb';
   function attachModel({ scene }) {
     // 程野（绿袍、白狐狸面具）盘腿面朝大海。
     scene.rotation.y = Math.PI;
@@ -74,30 +73,29 @@ export function createWatcher({ onLoaded, onError } = {}) {
     scene.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
     scene.traverse(node => {
       if (!node.isMesh) return;
+      node.frustumCulled = false;
       node.castShadow = true;
       node.receiveShadow = true;
     });
+    scene.updateMatrixWorld(true);
     root.add(scene);
+    root.updateMatrixWorld(true);
     onLoaded?.();
   }
 
-  if (onError) {
-    const load = loadOriginalModel(originalModels.chengye, attachModel, loader);
-    return { root, load, cancel: load.cancel };
-  }
-  loader.load(url, attachModel);
-  return { root };
+  const load = loadOriginalModel(originalModels.chengye, attachModel, loader, onError);
+  return { root, load, cancel: load.cancel };
 }
 
-// 零外部依赖的站立江岸加载器：直接加载 public/models/江岸 model.glb，并将双臂自然下垂
+// 站立江岸加载器：使用原版 public/models/江岸 model.glb，并将双臂自然下垂
 export function createStandingJiangAn({ onLoaded, onError } = {}) {
   const root = new Group();
   let model = null;
   let baseY = 0;
   let phase = 0;
 
-  new GLTFLoader().load(
-    import.meta.env.BASE_URL + 'models/江岸 model.glb',
+  const load = loadOriginalModel(
+    originalModels.jiangan,
     ({ scene }) => {
       // 模型正面朝 +Z，转 PI 后朝 -Z 面向大海（与原程野朝向一致）
       scene.rotation.y = Math.PI;
@@ -117,11 +115,13 @@ export function createStandingJiangAn({ onLoaded, onError } = {}) {
       scene.scale.multiplyScalar(scale);
       baseY = -bounds.min.y * scale;
       scene.position.set(-center.x * scale, baseY, -center.z * scale);
+      scene.updateMatrixWorld(true);
       model = scene;
       root.add(scene);
+      root.updateMatrixWorld(true);
       onLoaded?.(scene);
     },
-    undefined,
+    new GLTFLoader(),
     (err) => {
       console.error('江岸模型加载失败:', err);
       onError?.(err);
@@ -130,6 +130,8 @@ export function createStandingJiangAn({ onLoaded, onError } = {}) {
 
   return {
     root,
+    load,
+    cancel: load.cancel,
     update({ delta = 0 } = {}) {
       if (!model) return;
       phase += Math.min(delta, 0.05) * 1.4;

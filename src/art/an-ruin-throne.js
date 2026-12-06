@@ -7,8 +7,10 @@ import { createKongshuiThrone } from './kongshui-throne.js';
 import { createGardenEatAnimation, GARDEN_EAT_DURATION } from './garden-fox-eat.js';
 import { steerFox } from './fox-steering.js';
 import { carveRuinModelGeometry, createHighResPotatoAssets } from './an-terrain.js';
+import { loadOriginalModel, prepareModels } from './source-gltf.js';
 
 export const RUIN_CENTER = { x: -6.8, z: -12.8 };
+const THRONE_PREFETCH_RADIUS = 11.5;
 const shortestAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // 复用《空水》原版风起云涌贴水面薄雾流着色器（通透柔和白银气流，并用 44×44 细分贴合倾斜沙滩，彻底消除平切假感）
@@ -140,7 +142,7 @@ function createTerrainHuggingKongshuiMist(scene, cx, cz, ground) {
 }
 
 export function createAnRuinThrone(scene, context, { ground, replaceThrone = false }) {
-  const { player, hud, reducedMotion, cupJourney, goTo } = context;
+  const { player, hud, renderer, reducedMotion, cupJourney, goTo } = context;
   const cx = RUIN_CENTER.x;
   const cz = RUIN_CENTER.z;
   const baseY = ground(cx, cz);
@@ -163,11 +165,10 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     { x: cx + 3.3, z: cz + 3.0, r: 0.55 },
   ];
 
-  const loader = new GLTFLoader();
-  const baseUrl = import.meta.env?.BASE_URL ?? '/';
   let disposed = false;
+  const loads = [];
 
-  loader.load(baseUrl + 'models/' + encodeURIComponent('破损老屋.glb'), (gltf) => {
+  const ruinLoad = loadOriginalModel({ original: '破损老屋.glb', label: '老屋' }, (gltf) => {
     if (disposed) { disposeScene(gltf.scene); return; }
     const model = gltf.scene;
     model.name = '原版破损老屋模型';
@@ -175,24 +176,30 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     carveRuinModelGeometry(model, (lx, ly, lz) => {
       return lz > 0.22 && Math.abs(lx) < 0.17 && ly < 0.29;
     });
+    model.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
     model.scale.setScalar(8.6);
     model.position.set(0, -0.16, 0);
+    model.updateMatrixWorld(true);
     ruinGroup.add(model);
-  });
+    ruinGroup.updateMatrixWorld(true);
+  }, new GLTFLoader());
+  loads.push({ label: '老屋', load: ruinLoad });
 
   // 2. 屋内的原版园丁工具箱（工具箱.glb + 真实 LidPivot 开盖动画）
   const BOX_WORLD = new T.Vector3(cx, baseY + 0.02, cz - 0.35);
   let lid = null, closedQuat = null, openQuat = null, boxModel = null;
 
-  loader.load(baseUrl + 'models/' + encodeURIComponent('工具箱.glb'), (gltf) => {
+  const toolboxLoad = loadOriginalModel({ original: '工具箱.glb', label: '工具箱' }, (gltf) => {
     if (disposed) { disposeScene(gltf.scene); return; }
     const box = gltf.scene;
     box.name = '破旧老屋里的工具箱';
-    box.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    box.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true; } });
     box.position.set(0, 0.02, -0.35);
     box.rotation.y = 0.25;
     box.scale.setScalar(1.85);
+    box.updateMatrixWorld(true);
     ruinGroup.add(box);
+    ruinGroup.updateMatrixWorld(true);
     boxModel = box;
 
     const clip = gltf.animations?.find((a) => a.name === 'Open_Close_Lid');
@@ -208,7 +215,8 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
       }
       lid = lidNode;
     }
-  });
+  }, new GLTFLoader());
+  loads.push({ label: '工具箱', load: toolboxLoad });
 
   // 3. 工具箱喷涌出来的 96 颗精细光滑土豆（高模 + 512 贴图 + 完整防穿模物理：墙面/狐狸/王座/土豆互相分离）
   const POTATO_COUNT = 96;
@@ -256,27 +264,45 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
   let meal = null;
 
   const throneEaten = new Set(cupJourney?.eatenCups ?? []);
-  const throne = replaceThrone ? null : createKongshuiThrone(throneContainer, {
-    center: new T.Vector3(cx, 0, cz),
-    player,
-    eatenCups: throneEaten,
-    isBusy: () => Boolean(phase !== 'throne_ready' || meal),
-    onStartEat(entry) {
-      if (phase !== 'throne_ready' || !throne.isLoaded() || !entry.loaded) return;
-      const waypoints = [];
-      const { x, z } = player.position;
-      if (z > throne.getStairFrontZ() || Math.abs(x - cx) > 0.22) {
-        waypoints.push([cx, Math.max(z, throne.getStairFrontZ() + 0.19)]);
-        waypoints.push([cx, throne.getStairFrontZ() + 0.18]);
-      }
-      if (z > throne.getTopLandingZ()) waypoints.push([cx, throne.getTopLandingZ()]);
-      waypoints.push([entry.standPos.x, entry.standPos.z]);
-      meal = { phase: 'walk', time: 0, entry, waypoints, index: 0 };
-      player.enabled = false;
-      player.clearInput();
-      hud?.setInteraction(null);
-    },
-  });
+  let throne = null;
+  let throneRisingStarted = false;
+  let riseElapsed = 0;
+  let loadingThroneNotice = false;
+
+  function ensureThrone() {
+    if (replaceThrone || throne || disposed) return throne;
+    throne = createKongshuiThrone(throneContainer, {
+      center: new T.Vector3(cx, 0, cz),
+      player,
+      eatenCups: throneEaten,
+      isBusy: () => Boolean(phase !== 'throne_ready' || meal),
+      onStartEat(entry) {
+        if (phase !== 'throne_ready' || !throne?.isLoaded() || !entry.loaded) return;
+        const waypoints = [];
+        const { x, z } = player.position;
+        if (z > throne.getStairFrontZ() || Math.abs(x - cx) > 0.22) {
+          waypoints.push([cx, Math.max(z, throne.getStairFrontZ() + 0.19)]);
+          waypoints.push([cx, throne.getStairFrontZ() + 0.18]);
+        }
+        if (z > throne.getTopLandingZ()) waypoints.push([cx, throne.getTopLandingZ()]);
+        waypoints.push([entry.standPos.x, entry.standPos.z]);
+        meal = { phase: 'walk', time: 0, entry, waypoints, index: 0 };
+        player.enabled = false;
+        player.clearInput();
+        hud?.setInteraction(null);
+      },
+    });
+    return throne;
+  }
+
+  const cupInteractions = replaceThrone ? [] : [0, 1, 2].map((index) => ({
+    get label() { return throne?.interactions[index]?.label ?? ''; },
+    get anchor() { return throne?.interactions[index]?.anchor ?? BOX_WORLD; },
+    get focus() { return throne?.interactions[index]?.focus ?? BOX_WORLD; },
+    blockers: [],
+    available: () => Boolean(throne?.interactions[index]?.available()),
+    activate() { throne?.interactions[index]?.activate(); },
+  }));
 
   const THRONE_HIDDEN_OFFSET = -5.5;
   throneContainer.position.y = baseY + THRONE_HIDDEN_OFFSET;
@@ -304,6 +330,7 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
       && Math.hypot(player.position.x - BOX_WORLD.x, player.position.z - BOX_WORLD.z) <= 2.3,
     activate() {
       if (!openToolboxInteraction.available()) return;
+      ensureThrone();
       phase = 'opening';
       timer = 0;
       if (player?.actor) {
@@ -512,6 +539,13 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
   function update(dt, active) {
     if (mist.group.visible) mist.update(dt);
 
+    // 仅在需要龙椅的分支且玩家接近旧屋时预取 ~55 MB 龙椅；回岛门分支绝不请求
+    if (!replaceThrone && !throne && phase === 'idle' && player?.position) {
+      if (Math.hypot(player.position.x - cx, player.position.z - cz) <= THRONE_PREFETCH_RADIUS) {
+        ensureThrone();
+      }
+    }
+
     if (phase === 'opening') {
       timer += dt;
       if (player?.actor) {
@@ -528,8 +562,11 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
       updatePotatoes(dt, timer - 0.20);
       if (timer >= 2.2) {
         phase = 'sinking_rising';
-        throneContainer.visible = !replaceThrone;
+        throneRisingStarted = false;
+        riseElapsed = 0;
+        throneContainer.visible = false;
         mist.group.visible = true;
+        ensureThrone();
       }
     } else if (phase === 'sinking_rising') {
       timer += dt;
@@ -546,7 +583,33 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
       );
       if (sinkP >= 1) ruinGroup.visible = false;
 
-      const riseP = T.MathUtils.clamp((seqT - 1.0) / 2.6, 0, 1);
+      if (seqT >= 1.0) {
+        if (replaceThrone) {
+          riseElapsed += dt;
+        } else {
+          ensureThrone();
+          if (!throneRisingStarted) {
+            const modelsReady = throne && prepareModels(hud, throne.loads);
+            const gpuReady = modelsReady && throne.prepareGpu(renderer);
+            if (gpuReady) {
+              throneRisingStarted = true;
+              throneContainer.visible = true;
+              throneContainer.updateMatrixWorld(true);
+              if (loadingThroneNotice) {
+                hud?.setSceneLoading(null);
+                loadingThroneNotice = false;
+              }
+            } else {
+              loadingThroneNotice = true;
+            }
+          }
+          if (throneRisingStarted) {
+            riseElapsed += dt;
+          }
+        }
+      }
+
+      const riseP = T.MathUtils.clamp(riseElapsed / 2.6, 0, 1);
       const riseEase = 1 - (1 - riseP) ** 3;
       throneContainer.position.y = baseY + T.MathUtils.lerp(THRONE_HIDDEN_OFFSET, 0, riseEase);
       riseGlow.intensity = Math.sin(riseP * Math.PI) * 3.8;
@@ -559,7 +622,7 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
         }
       }
 
-      if (riseP >= 1) {
+      if (sinkP >= 1 && riseP >= 1) {
         throneContainer.position.y = baseY;
         riseGlow.intensity = 0;
         phase = 'throne_ready';
@@ -574,15 +637,27 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
   }
 
   return {
-    interactions: [openToolboxInteraction, ...(throne?.interactions ?? [])],
+    interactions: [openToolboxInteraction, ...cupInteractions],
+    loads,
     groundHeight,
     constrain,
     update,
     get busy() { return Boolean(meal); },
     getPhase: () => phase,
-    triggerOpen: () => { if (phase === 'idle') { phase = 'opening'; timer = 0; burstMesh.visible = true; } },
+    isThroneRequested: () => Boolean(throne),
+    isThroneReady: () => Boolean(throne?.isReady?.()),
+    triggerOpen: () => {
+      if (phase === 'idle') {
+        ensureThrone();
+        phase = 'opening';
+        timer = 0;
+        burstMesh.visible = true;
+      }
+    },
     dispose() {
       disposed = true;
+      for (const { load } of loads) load.cancel?.();
+      if (loadingThroneNotice) hud?.setSceneLoading(null);
       throne?.dispose();
     },
   };

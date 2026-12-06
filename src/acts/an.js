@@ -7,7 +7,7 @@
 
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
-import { prepareModels } from '../art/source-gltf.js';
+import { createRenderGate } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { createAnSeaSky, anShoreX } from '../art/an-sea-sky.js';
 import { createAnTerrain, HOUSE_CENTER, POTATO_TREE_POS } from '../art/an-terrain.js';
@@ -25,13 +25,13 @@ const CHENGYE_LINES = [
 ];
 
 export function createAn(context) {
-  const { player, hud, noise, goTo, forceEgg = false, cupJourney } = context;
+  const { player, hud, renderer, noise, goTo, forceEgg = false, cupJourney } = context;
   const scene = new T.Scene();
   scene.name = '岸';
 
   const clock = { value: 0 };
   const { look, sun } = createAnSeaSky(scene, { noise, clock });
-  const { terrain, ground, constrain, potatoTree } = createAnTerrain(scene, { noise, clock, sun });
+  const { terrain, ground, constrain, potatoTree, loads: terrainLoads, cancel: cancelTerrain } = createAnTerrain(scene, { noise, clock, sun });
 
   // 房子背面靠海处：可进入破旧老屋 + 工具箱喷土豆 + 老屋下沉 + 龙椅王座（带汹涌云雾与剩余未吃麻辣烫）升起
   const redFinal = cupJourney.isFinalAt('red', 'an');
@@ -65,7 +65,7 @@ export function createAn(context) {
     anchor: chengYeAnchor,
     focus: chengYeAnchor,
     blockers: [],
-    available: () => !chengYeDone && !ruinThrone.busy
+    available: () => chengYe.load.ready && chengYe.root.children.length > 0 && !chengYeDone && !ruinThrone.busy
       && Math.hypot(player.position.x - CHENGYE_POS.x, player.position.z - CHENGYE_POS.z) <= 4.2,
     activate() {
       if (chengYeDone) return;
@@ -160,12 +160,25 @@ export function createAn(context) {
   let activeNameTag = null;
   let chengYeNameTimer = -1;
 
+  const prepareRender = createRenderGate({
+    hud,
+    scene,
+    renderer,
+    camera: player.camera,
+    models: [
+      { label: '狐狸', load: fox.load },
+      { label: '程野', load: chengYe.load },
+      ...terrainLoads,
+      ...ruinThrone.loads,
+    ],
+  });
+
   return {
     scene,
     look,
     interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...ruinThrone.interactions,
       ...(returnTarget ? [returnTarget] : []), ...(portal ? [portal.interaction] : [])],
-    prepareRender: () => prepareModels(hud, [{ label: '狐狸', load: fox.load }, { label: '土豆树', load: potatoTree.load }]),
+    prepareRender,
     enter() {
       clock.value = 0;
       activeNameTag = null;
@@ -238,11 +251,14 @@ export function createAn(context) {
           hud?.setDialogue(null);
         }
 
+        const chengYeVisible = chengYe.load.ready && chengYe.root.children.length > 0;
+        const treeVisible = potatoTree.load.ready && potatoTree.group.children.length > 0;
+
         // 靠近程野时触发“程野”名字淡入并慢慢淡出（0.8s 淡入 -> 1.6s 停留 -> 2.6s 缓慢淡出消失）
-        if (distChengYe < 5.8 && chengYeNameTimer < 0) {
+        if (chengYeVisible && distChengYe < 5.8 && chengYeNameTimer < 0) {
           chengYeNameTimer = 0;
         }
-        if (chengYeNameTimer >= 0 && chengYeNameTimer < 5.0) {
+        if (chengYeVisible && chengYeNameTimer >= 0 && chengYeNameTimer < 5.0) {
           chengYeNameTimer += step;
           const fadeIn = T.MathUtils.clamp(chengYeNameTimer / 0.8, 0, 1);
           const fadeOut = 1 - T.MathUtils.clamp((chengYeNameTimer - 2.4) / 2.6, 0, 1);
@@ -254,7 +270,7 @@ export function createAn(context) {
             hud?.setNpcName(null);
             activeNameTag = null;
           }
-        } else if (distTree < 5.6) {
+        } else if (treeVisible && distTree < 5.6) {
           const opacity = T.MathUtils.clamp((5.6 - distTree) / 1.8, 0, 1);
           hud?.setNpcName('土豆树', opacity);
           activeNameTag = '土豆树';
@@ -266,6 +282,10 @@ export function createAn(context) {
     },
     dispose() {
       if (window.__an === debugApi) delete window.__an;
+      fox.load.cancel?.();
+      chengYe.cancel?.();
+      cancelTerrain?.();
+      hud?.setSceneLoading(null);
       hud?.setNpcName(null);
       hud?.setDialogue(null);
       portal?.dispose();

@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
+import { createRenderGate } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { buildWinterLandscape, cliffEdge, isOnWinterGround, winterGround, winterTrailEnd } from '../art/winter-landscape.js';
 import { createWinterFlakes } from '../art/winter-flakes.js';
@@ -147,8 +148,18 @@ export function createSnow(context) {
     camera.updateMatrixWorld();
   }
 
+  const prepareRender = createRenderGate({
+    hud,
+    scene,
+    renderer,
+    camera: player.camera,
+    models: [{ label: '狐狸', load: fox.load }],
+    extraReady: () => heroLoaded,
+  });
+
   return {
     scene, look: world.look, interactions: portal ? [buttonTarget, portal.interaction] : [buttonTarget],
+    prepareRender,
     enter() {
       player.place({ actor: fox.root, ground: winterGround, groundFollow: .26,
         x: 1.03, z: 3.7, heading: -.04, yaw: -.055, pitch: .135, height: .67,
@@ -181,6 +192,8 @@ export function createSnow(context) {
       accents.update(delta, player.speed);
     },
     dispose() {
+      fox.load.cancel?.();
+      hud?.setSceneLoading(null);
       caption.remove();
       legend.remove();
       portal?.dispose();

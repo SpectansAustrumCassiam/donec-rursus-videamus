@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
+import { createRenderGate } from '../art/source-gltf.js';
 import { buildIsland } from '../art/island-world.js';
 import { addIslandRocks } from '../art/island-rocks.js';
 import { createIslandWalkingSurface } from '../art/island-walking-surface.js';
@@ -103,14 +104,21 @@ function createStormWorld({renderer, noise, reducedMotion, camera}) {
 }
 
 export function createStormIsland(context) {
-  const { player, renderer, noise, reducedMotion } = context;
+  const { player, hud, renderer, noise, reducedMotion } = context;
   const storm = createStormWorld({renderer,noise,reducedMotion,camera:player.camera});
   const fox = createFoxModel(storm.ground, { finale:true });
   storm.scene.add(fox.root);
   const finale = createIslandFinale(context, fox, storm.ground);
   const letter = createIslandLetter(storm.scene, { ground:storm.ground, player, onClose:finale.start });
+  const prepareRender = createRenderGate({
+    hud,
+    scene: storm.scene,
+    renderer,
+    camera: player.camera,
+    models: [{ label: '狐狸', load: fox.load }],
+  });
   return {
-    scene:storm.scene,look:storm.look,interactions:[letter.interaction],
+    scene:storm.scene,look:storm.look,interactions:[letter.interaction],prepareRender,
     enter() {
       player.place({actor:fox.root,ground:storm.ground,groundFollow:.1,x:0,z:arrivalZ,heading:0,yaw:0,
         pitch:.2,height:.71,distance:3.05,side:-.32,lead:.48,walkSpeed:FOX_WALK_SPEED,sprintMultiplier:1,curvedSteering:true});
@@ -130,6 +138,8 @@ export function createStormIsland(context) {
       fox.update({delta:Math.min(delta,.05),speed:player.speed});
     },
     dispose() {
+      fox.load.cancel?.();
+      hud?.setSceneLoading(null);
       letter.dispose();
       storm.dispose();
     },

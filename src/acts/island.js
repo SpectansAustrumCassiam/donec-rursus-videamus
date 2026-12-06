@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
-import { originalModels, preloadModel, prepareModels } from '../art/source-gltf.js';
+import { createRenderGate, originalModels, preloadModel } from '../art/source-gltf.js';
 import { createDoor } from '../art/door.js';
 import { buildIsland } from '../art/island-world.js';
 import { addIslandRocks } from '../art/island-rocks.js';
@@ -8,7 +8,7 @@ import { createIslandWalkingSurface } from '../art/island-walking-surface.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 
 // 第一幕：第三人称跟随狐狸，沿石脊望向岛北的门。
-export function createIsland({ player, goTo, reducedMotion, noise, hud }) {
+export function createIsland({ player, goTo, reducedMotion, noise, hud, renderer }) {
   const scene = new T.Scene();
   const world = buildIsland(scene, noise, reducedMotion);
   const doorZ = -3.4;
@@ -28,7 +28,7 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud }) {
       available: () => !door.opened,
       activate: () => door.open(),
     }],
-    prepareRender: () => prepareModels(hud, [{ label: '狐狸', load: fox.load }]),
+    prepareRender: createRenderGate({ hud, scene, renderer, camera: player.camera, models: [{ label: '狐狸', load: fox.load }] }),
     enter() {
       player.place({ actor: fox.root, ground, groundFollow: .1, x: 0, z: 6, heading: -0.08, yaw: 0, pitch: .20,
         height: .71, distance: 3.05, side: -.32, lead: .48,
@@ -56,6 +56,6 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud }) {
       if (door.crossed(player.position, player.previous)) { goTo('beach'); return; }
       door.setHandleHint(!door.opened && door.within(player.position));
     },
-    dispose: () => disposeScene(scene),
+    dispose() { fox.load.cancel?.(); hud?.setSceneLoading(null); disposeScene(scene); },
   };
 }

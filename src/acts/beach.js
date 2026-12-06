@@ -2,7 +2,7 @@ import * as T from 'three';
 import { groundShadow } from '../art/contact.js';
 import { disposeScene } from '../act-manager.js';
 import { createWatcher, createStandingJiangAn } from '../art/beach-watcher.js';
-import { originalModels, preloadModel, prepareModels } from '../art/source-gltf.js';
+import { createRenderGate, originalModels, preloadModel } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { steerFox } from '../art/fox-steering.js';
 import { createBeachMovement } from '../art/beach-movement.js';
@@ -31,7 +31,7 @@ const JIANGAN_LINES = [
   '我们，还会再见的。',
 ];
 
-export function createBeach({ player, hud, goTo, fromKongshui = false, gameState }) {
+export function createBeach({ player, hud, renderer, goTo, fromKongshui = false, gameState }) {
   const scene = new T.Scene();
 
   // 正常流程：程野盘腿坐在左侧偏海边、月亮沉在地平线；
@@ -172,17 +172,27 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
     activate: beginSit,
   }];
 
+  const prepareRender = createRenderGate({
+    hud,
+    scene,
+    renderer,
+    camera: player.camera,
+    models: [
+      { label: '狐狸', load: fox.load },
+      { label: isFromKongshui ? '江岸' : '程野', load: npc.load },
+    ],
+  });
+
   return {
     scene,
     look: coast.look,
     interactions,
-    prepareRender() {
-      const models = [{ label: '狐狸', load: fox.load }];
-      if (!isFromKongshui) models.push({ label: '程野', load: npc.load });
-      return prepareModels(hud, models);
-    },
+    prepareRender,
     enter() {
-      if (isFromKongshui) preloadModel(originalModels.potatoTree);
+      if (isFromKongshui) {
+        preloadModel(originalModels.potatoTree);
+        preloadModel(originalModels.chengye);
+      }
       const x = 0, z = 3.2, yaw = -.075;
       const pitch = T.MathUtils.degToRad(15);
       const behind = 6, clearance = 2.5;
@@ -218,8 +228,9 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
         npc.update?.({ delta, speed: 0 });
         if (active) {
           if (stage === 'explore') {
+            const npcVisible = npc.load.ready && npc.root.children.length > 0;
             const dist = Math.hypot(player.position.x - npc.root.position.x, player.position.z - npc.root.position.z);
-            if (!npcNameTriggered && dist <= NPC_NAME_RANGE) {
+            if (npcVisible && !npcNameTriggered && dist <= NPC_NAME_RANGE) {
               npcNameTriggered = true;
               npcNameTimer = 0;
             }
@@ -296,6 +307,7 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
         speed: player.speed, seat, onPawContact: leavePawPrint });
     },
     dispose() {
+      fox.load.cancel?.();
       npc.cancel?.();
       hud.setSceneLoading(null);
       hud.setNpcName(null);

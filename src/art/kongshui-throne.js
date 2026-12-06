@@ -7,6 +7,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
+import { collectSceneTextures, loadOriginalModel } from './source-gltf.js';
 import { THRONE_CENTER } from './kongshui-mist.js';
 
 const EAT_PROMPT_FRONT_RANGE = 2.0; // 龙椅正面台阶前 2 米内（含站在台阶/座面上）可触发提示
@@ -176,11 +177,13 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     }
   }
 
-  loader.load(import.meta.env.BASE_URL + 'models/龙椅.glb', (gltf) => {
+  const loads = [];
+  const throneLoad = loadOriginalModel({ original: '龙椅.glb', label: '龙椅' }, (gltf) => {
     const throne = gltf.scene;
     if (disposed) { disposeScene(throne); return; }
     throne.traverse((node) => {
       if (!node.isMesh) return;
+      node.frustumCulled = false;
       node.castShadow = true;
       node.receiveShadow = true;
     });
@@ -191,7 +194,7 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     const centerZ = (box.min.z + box.max.z) * 0.5;
     throne.position.set(-centerX, -box.min.y, -centerZ);
     root.add(throne);
-    throne.updateMatrixWorld(true);
+    root.updateMatrixWorld(true);
     throneLoaded = true;
 
     const ray = new T.Raycaster(
@@ -204,14 +207,21 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     if (hits.length > 0 && hits[0].point.y > 0.35 && hits[0].point.y < 0.70) {
       updateSeatHeight(hits[0].point.y);
     }
-  });
+  }, loader);
+  loads.push({ label: '龙椅', load: throneLoad });
 
   for (const entry of cupEntries) {
-    loader.load(import.meta.env.BASE_URL + entry.spec.file, (gltf) => {
+    if (eatenCups.has(entry.spec.id)) {
+      entry.loaded = false;
+      continue;
+    }
+    const fileName = entry.spec.file.replace(/^models\//, '');
+    const cupLoad = loadOriginalModel({ original: fileName, label: entry.spec.label }, (gltf) => {
       const cup = gltf.scene;
       if (disposed) { disposeScene(cup); return; }
       cup.traverse((node) => {
         if (!node.isMesh) return;
+        node.frustumCulled = false;
         node.castShadow = true;
         node.receiveShadow = true;
       });
@@ -221,9 +231,41 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
       const cz = (box.min.z + box.max.z) * 0.5;
       cup.position.set(-cx, -box.min.y, -cz);
       entry.holder.add(cup);
+      entry.holder.updateMatrixWorld(true);
       entry.loaded = true;
       entry.holder.visible = !eatenCups.has(entry.spec.id);
-    });
+    }, new GLTFLoader());
+    loads.push({ label: entry.spec.label, load: cupLoad });
+  }
+
+  let gpuReady = false;
+  let gpuTextures = null;
+  let gpuTextureIndex = 0;
+
+  function isModelsReady() {
+    return loads.every(({ load }) => load.ready);
+  }
+
+  function prepareGpu(renderer) {
+    if (gpuReady) return true;
+    if (!isModelsReady()) return false;
+    if (!gpuTextures) {
+      root.updateMatrixWorld(true);
+      gpuTextures = renderer ? collectSceneTextures(root) : [];
+    }
+    if (renderer && gpuTextureIndex < gpuTextures.length) {
+      const start = performance.now();
+      while (gpuTextureIndex < gpuTextures.length) {
+        try {
+          renderer.initTexture(gpuTextures[gpuTextureIndex]);
+        } catch {}
+        gpuTextureIndex++;
+        if (performance.now() - start >= 4) return false;
+      }
+    }
+    gpuTextures = null;
+    gpuReady = true;
+    return true;
   }
 
   // 平滑台阶高度查询：每级踏面保持平坦，换级边缘带 0.12m 柔和过渡防止脚掌瞬跳或悬空
@@ -315,7 +357,7 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
 
   const interactions = cupEntries.map((entry) => {
     function available() {
-      if (!throneLoaded || !entry.loaded || isBusy() || eatenCups.has(entry.spec.id) || !entry.holder.visible) return false;
+      if (!isModelsReady() || !gpuReady || !entry.loaded || isBusy() || eatenCups.has(entry.spec.id) || !entry.holder.visible) return false;
       const lx = player.position.x - center.x;
       const lz = player.position.z - center.z;
       if (lz < SEAT_WALK_MIN_Z || (lz < STEP1_Z_MAX && Math.abs(lx) > STAIR_WALK_HALF_X)) return false;
@@ -350,7 +392,13 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     getTopLandingZ: () => center.z + TOP_LANDING_Z_MAX - 0.14,
     getCupEntry: (id) => cupEntries.find((c) => c.spec.id === id) || null,
     isLoaded: () => throneLoaded,
+    isReady: isModelsReady,
+    prepareGpu,
+    loads,
     getEaten: () => [...eatenCups],
-    dispose() { disposed = true; },
+    dispose() {
+      disposed = true;
+      for (const { load } of loads) load.cancel?.();
+    },
   };
 }

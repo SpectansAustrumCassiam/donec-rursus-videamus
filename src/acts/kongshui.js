@@ -14,7 +14,7 @@ import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { steerFox } from '../art/fox-steering.js';
 import { createKongshuiSky, SPHERE_CENTER } from '../art/kongshui-sky.js';
 import { createKongshuiMist, THRONE_CENTER } from '../art/kongshui-mist.js';
-import { prepareModels } from '../art/source-gltf.js';
+import { createRenderGate, prepareModels } from '../art/source-gltf.js';
 import { createKongshuiWater, WATER_Y } from '../art/kongshui-water.js';
 import { createKongshuiFish } from '../art/kongshui-fish.js';
 import { createKongshuiThrone } from '../art/kongshui-throne.js';
@@ -32,6 +32,7 @@ const EAT_BOW_END  = 0.55;
 const EAT_CHEW_END = 1.95;
 const EAT_TOTAL    = 2.50;
 const FADE_OUT_SECONDS = 2.0;
+const THRONE_STATUS_RANGE = 10.5;
 
 export function createKongshui({ player, hud, renderer, noise, reducedMotion, goTo, cupJourney, handheld = false }) {
   const scene = new T.Scene();
@@ -92,7 +93,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
   scene.add(fox.root);
 
   function startEatSequence(cupEntry) {
-    if (!cupEntry?.loaded || cupJourney.eatenCups.has(cupEntry.spec.id) || eatSeq.phase !== 'idle') return;
+    if (!throne.isReady() || !cupEntry?.loaded || cupJourney.eatenCups.has(cupEntry.spec.id) || eatSeq.phase !== 'idle') return;
     const lx = player.position.x - THRONE_CENTER.x;
     const lz = player.position.z - THRONE_CENTER.z;
     const stairFrontZ = throne.getStairFrontZ();
@@ -288,11 +289,21 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     addRipple: (x, z, h = 2, r = 0.05) => water.addRipple(x, z, h, r),
   };
 
+  let showingThroneLoading = false;
+  // 仅以近处狐狸作为入场绘制门槛，远处 ~52 MB 龙椅与剩余杯子后台准备，不阻塞淡入与漫步
+  const prepareRender = createRenderGate({
+    hud,
+    scene,
+    renderer,
+    camera: player.camera,
+    models: [{ label: '狐狸', load: fox.load }],
+  });
+
   return {
     scene,
     look,
     interactions: throne.interactions,
-    prepareRender: () => prepareModels(hud, [{ label: '狐狸', load: fox.load }]),
+    prepareRender,
     enter() {
       elapsed = introElapsed = 0;
       idleSeconds = 0;
@@ -310,6 +321,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
         jumped: false,
       };
 
+      showingThroneLoading = false;
       hud.setBlackout(1, 0);
 
       // groundFollow: 0.16 对应约 0.25s 平滑换级高度过渡（不瞬掉、不悬空）
@@ -341,6 +353,23 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
       const step = Math.min(delta, 0.05);
       elapsed += delta;
       introElapsed += frameSeconds;
+
+      // 后台分帧上传龙椅与剩余杯子贴图；仅在靠近龙椅且尚未就绪/失败时展示状态和就地重试
+      const throneGpuReady = throne.prepareGpu(renderer);
+      if (active && eatSeq.phase === 'idle') {
+        const distToThrone = Math.hypot(player.position.x - THRONE_CENTER.x, player.position.z - THRONE_CENTER.z);
+        if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
+          const modelsReady = prepareModels(hud, throne.loads);
+          if (modelsReady) hud.setSceneLoading('正在准备龙椅画面…', null);
+          showingThroneLoading = true;
+        } else if (showingThroneLoading) {
+          hud.setSceneLoading(null);
+          showingThroneLoading = false;
+        }
+      } else if (showingThroneLoading) {
+        hud.setSceneLoading(null);
+        showingThroneLoading = false;
+      }
 
       // 在台阶上慢速走（约 0.5m/s），回到水面上恢复正常步速
       if (eatSeq.phase === 'idle') {
@@ -472,6 +501,9 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     },
     dispose() {
       if (window.__kongshui === debugApi) delete window.__kongshui;
+      fox.load.cancel?.();
+      throne.dispose();
+      hud.setSceneLoading(null);
       hud.setBlackout(0, 0);
       water.dispose();
       disposeScene(scene);

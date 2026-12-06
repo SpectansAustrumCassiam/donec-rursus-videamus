@@ -33,6 +33,7 @@ export class ActManager {
     };
     // 从工厂重建整幕，园林回到红沙滩时，指向、凝视计时和黑场也随之重置，但 gameState 保持持久。
     this.current = this.factories[id](actContext);
+    this.revealed = false;
     this.current.enter();
     this.current.scene.updateMatrixWorld(true);
     player.updateCamera(0);
@@ -79,6 +80,11 @@ export class ActManager {
         this.phase = 'in';
       }
     } else if (playing && this.phase === 'in' && this.current.prepareRender?.() !== false) {
+      if (!this.revealed) {
+        this.revealed = true;
+        this.current.scene.updateMatrixWorld(true);
+        this.context.player.updateCamera(0);
+      }
       this.opacity = Math.max(0, this.opacity - fadeStep / FADE_SECONDS);
       if (this.opacity === 0) this.phase = 'idle';
     }

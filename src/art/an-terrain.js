@@ -529,9 +529,7 @@ function addWalkableGraffitiHouse(scene, circleColliders) {
   const northTex = createGraffitiWallMaterial('north').map;
   const southTex = createGraffitiWallMaterial('south').map;
 
-  const loader = new GLTFLoader();
-  const baseUrl = import.meta.env.BASE_URL;
-  loader.load(baseUrl + 'models/' + encodeURIComponent('破损老屋.glb'), (gltf) => {
+  const load = loadOriginalModel({ original: '破损老屋.glb', label: '老屋' }, (gltf) => {
     const shell = gltf.scene;
     shell.name = '涂鸦屋原版破损老屋';
     // 仅在朝向海滩的正面 (+Z) 底层开出整洁门洞，绝不破坏屋顶和上层梁柱
@@ -591,11 +589,14 @@ function addWalkableGraffitiHouse(scene, circleColliders) {
       }
     });
 
+    shell.traverse((node) => { if (node.isMesh) node.frustumCulled = false; });
     shell.scale.setScalar(10.2);
     shell.rotation.y = Math.PI * 0.5;
     shell.position.set(cx, floorY - 0.16, cz);
+    shell.updateMatrixWorld(true);
     group.add(shell);
-  });
+    group.updateMatrixWorld(true);
+  }, new GLTFLoader());
 
   // 仅保留四个角柱防穿模圆体，彻底取消整圈封闭空气墙，走进去走出来完全自由无卡阻
   for (const sx of [-1, 1]) {
@@ -609,6 +610,7 @@ function addWalkableGraffitiHouse(scene, circleColliders) {
   group.add(interiorBounce);
 
   scene.add(group);
+  return load;
 }
 
 // 沙滩鹅卵石与碎贝壳
@@ -910,6 +912,7 @@ function addPotatoTree(scene, circleColliders) {
 
     tree.traverse((node) => {
       if (!node.isMesh) return;
+      node.frustumCulled = false;
       node.castShadow = true;
       node.receiveShadow = true;
 
@@ -952,6 +955,7 @@ function addPotatoTree(scene, circleColliders) {
     });
 
     tree.scale.setScalar(TREE_SCALE);
+    tree.updateMatrixWorld(true);
     group.add(tree);
 
     const picked = [];
@@ -968,6 +972,7 @@ function addPotatoTree(scene, circleColliders) {
       }
     }
     spawnHangingPotatoes(picked);
+    group.updateMatrixWorld(true);
   });
 
   // 树根周围沙滩上自然散落 6 颗熟透掉落的写实土豆（逐个加防穿模碰撞体，狐狸不会踩穿土豆）
@@ -1146,17 +1151,17 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
   const circleColliders = [];
   const wallColliders = [];
 
+  const loads = [];
   addBeachPebbles(scene);
-  addWalkableGraffitiHouse(scene, circleColliders);
+  loads.push({ label: '老屋', load: addWalkableGraffitiHouse(scene, circleColliders) });
   addDistantBayStructures(scene);
   addPrideFlagsRow(scene, clock, circleColliders);
   const potatoTree = addPotatoTree(scene, circleColliders);
+  loads.push({ label: '土豆树', load: potatoTree.load });
 
-  const loader = new GLTFLoader();
-  const baseUrl = import.meta.env.BASE_URL;
-
-  const placeModel = (file, placements) => {
-    loader.load(baseUrl + file, (gltf) => {
+  const placeModel = (file, label, placements) => {
+    const fileName = file.replace(/^models\//, '');
+    const load = loadOriginalModel({ original: fileName, label }, (gltf) => {
       const tpl = gltf.scene;
       tpl.updateMatrixWorld(true);
       const rawBox = new T.Box3().setFromObject(tpl);
@@ -1166,6 +1171,7 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
         const inst = tpl.clone(true);
         inst.traverse((n) => {
           if (!n.isMesh) return;
+          n.frustumCulled = false;
           n.castShadow = p.shadow !== false;
           n.receiveShadow = true;
           if (p.darkTint && n.material) {
@@ -1181,14 +1187,16 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
         inst.rotation.set(p.rx ?? 0, p.ry ?? 0, p.rz ?? 0);
         const y = (p.y != null ? p.y : anGround(p.x, p.z)) - rawBox.min.y * sy + (p.sink ?? 0);
         inst.position.set(p.x - rawCenter.x * sx * 0.15, y, p.z - rawCenter.z * sz * 0.15);
+        inst.updateMatrixWorld(true);
         scene.add(inst);
         if (p.radius) circleColliders.push({ x: p.x, z: p.z, r: p.radius });
       }
-    });
+    }, new GLTFLoader());
+    loads.push({ label, load });
   };
 
   // 苔藓大礁石（错开出生点、涂鸦屋门口、土豆树与靠海破旧老屋/王座升起空地）
-  placeModel('models/rock_moss_set_02.glb', [
+  placeModel('models/rock_moss_set_02.glb', '礁石', [
     { x: -7.8, z: 8.5,  scale: 1.35, scaleY: 2.2, ry: 0.4, sink: -0.22, darkTint: 0.58, roughness: 0.48, radius: 2.35 },
     { x: -9.8, z: 4.5,  scale: 1.55, scaleY: 2.6, ry: 1.2, sink: -0.28, darkTint: 0.55, roughness: 0.50, radius: 2.65 },
     // 中景伸入浪花里的标志性暗礁群
@@ -1198,15 +1206,15 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
   ]);
 
   // 石拱门立在院落北侧通往靠海破旧老屋的路径旁（原不可进的实心破损老屋已改为 an-ruin-throne.js 可进入破旧老屋）
-  placeModel('models/chinese moon gate 3d model.glb', [
+  placeModel('models/chinese moon gate 3d model.glb', '石拱门', [
     { x: HOUSE_CENTER.x + HOUSE_W * 0.5 + 3.2, z: HOUSE_CENTER.z - 5.2, scale: 4.8, ry: Math.PI * 0.42, sink: -0.16, darkTint: 0.76 },
   ]);
 
   // 远景海湾雾气中的海边高脚瞭望亭 + 海上两艘用户自己的木船模型 + 浅滩搁浅木船
-  placeModel('models/chinese pavilion 3d model.glb', [
+  placeModel('models/chinese pavilion 3d model.glb', '瞭望亭', [
     { x: -2.6, z: -40.0, y: 3.85, scale: 5.2, ry: 0.3, shadow: false, darkTint: 0.62 },
   ]);
-  placeModel('models/木船.glb', [
+  placeModel('models/木船.glb', '木船', [
     { x: 11.5, z: -18.5, y: -0.06, scale: 5.4, ry: 0.48, rx: 0.03, rz: 0.04, darkTint: 0.72 },
     { x: 17.5, z: -31.5, y: -0.06, scale: 6.0, ry: -0.58, rx: -0.02, rz: -0.04, darkTint: 0.66 },
     { x: 1.8,  z: -20.5, scale: 4.6, ry: 0.65, rz: 0.14, sink: -0.12, darkTint: 0.70, radius: 1.8 },
@@ -1243,5 +1251,14 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
     }
   }
 
-  return { terrain, ground: anGround, constrain, potatoTree };
+  return {
+    terrain,
+    ground: anGround,
+    constrain,
+    potatoTree,
+    loads,
+    cancel() {
+      for (const { load } of loads) load.cancel?.();
+    },
+  };
 }
