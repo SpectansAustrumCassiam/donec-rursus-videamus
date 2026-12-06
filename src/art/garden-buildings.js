@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
-import { createAsyncLoad, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
+import { createAsyncLoad, cullRigidMeshesAfterFirstDraw, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
 
 const PACK = 'imperial-garden/';
 const FILES = {
@@ -400,6 +400,7 @@ export function createGardenBuildings(scene, { cameraObstacles, obstacles, groun
     obstacles.push({ x: 8, z: -16.8, radius: .53 });
     makeRocks(parent, models, ground, pond, obstacles, cameraObstacles);
     boat = placeBoat(parent, models, waterY, pond, ground, obstacles);
+    cullRigidMeshesAfterFirstDraw(parent);
     parent.updateMatrixWorld(true);
     resolveReady({ gate, pavilion, maple });
   }, { label: '园林建筑' });

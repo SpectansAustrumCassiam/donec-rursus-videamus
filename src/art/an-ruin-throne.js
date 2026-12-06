@@ -153,11 +153,17 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
   ruinGroup.position.set(cx, baseY, cz);
   scene.add(ruinGroup);
 
-  const wallColliders = [];
   const RUIN_HALF_X = 3.5;
   const RUIN_HALF_Z = 3.2;
   const DOOR_HALF_W = 1.65;
-  // 仅保留四角柱防穿模，彻底取消整圈空气墙避免进出卡住
+  // 三面实墙 + 正面门洞两侧防穿墙 AABB（大门洞 |x - cx| < 1.65 完全畅通，老屋下沉后自动失效）
+  const wallColliders = [
+    { minX: cx - 3.65, maxX: cx + 3.65, minZ: cz - 3.35, maxZ: cz - 2.75 }, // 北背墙
+    { minX: cx - 3.65, maxX: cx - 3.05, minZ: cz - 3.35, maxZ: cz + 3.35 }, // 西实墙
+    { minX: cx + 3.05, maxX: cx + 3.65, minZ: cz - 3.35, maxZ: cz + 3.35 }, // 东实墙
+    { minX: cx - 3.65, maxX: cx - DOOR_HALF_W, minZ: cz + 2.75, maxZ: cz + 3.35 }, // 南墙西侧
+    { minX: cx + DOOR_HALF_W, maxX: cx + 3.65, minZ: cz + 2.75, maxZ: cz + 3.35 }, // 南墙东侧
+  ];
   const cornerColliders = [
     { x: cx - 3.3, z: cz - 3.0, r: 0.55 },
     { x: cx + 3.3, z: cz - 3.0, r: 0.55 },
@@ -342,9 +348,22 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     },
   };
 
+  let potatoesSettled = false;
+
   function updatePotatoes(dt, elapsed) {
     const wallsActive = phase === 'opening' || phase === 'erupting';
     const throneActive = phase === 'sinking_rising' || phase === 'throne_ready';
+    if (potatoesSettled && phase === 'throne_ready') {
+      let disturbed = false;
+      for (let i = 0; i < POTATO_COUNT; i++) {
+        const p = potatoes[i];
+        const d = Math.hypot(p.x - player.position.x, p.z - player.position.z);
+        if (d < 0.72 + p.radius) { disturbed = true; break; }
+      }
+      if (!disturbed) return;
+      potatoesSettled = false;
+    }
+    let anyMoving = false;
 
     for (let i = 0; i < POTATO_COUNT; i++) {
       const p = potatoes[i];
@@ -460,10 +479,12 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
         dummy.rotation.set(p.rx, p.ry, p.rz);
         dummy.scale.setScalar(p.sc);
       }
+      if (!p.active || Math.abs(p.vx) > 0.01 || Math.abs(p.vy) > 0.01 || Math.abs(p.vz) > 0.01) anyMoving = true;
       dummy.updateMatrix();
       burstMesh.setMatrixAt(i, dummy.matrix);
     }
     burstMesh.instanceMatrix.needsUpdate = true;
+    if (phase === 'throne_ready' && !anyMoving) potatoesSettled = true;
   }
 
   function stepMeal(dt) {
@@ -529,6 +550,19 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
         if (d < c.r && d > 1e-4) {
           position.x = c.x + (dx / d) * c.r;
           position.z = c.z + (dz / d) * c.r;
+        }
+      }
+      for (const b of wallColliders) {
+        if (position.x > b.minX && position.x < b.maxX && position.z > b.minZ && position.z < b.maxZ) {
+          const dL = position.x - b.minX;
+          const dR = b.maxX - position.x;
+          const dN = position.z - b.minZ;
+          const dS = b.maxZ - position.z;
+          const m = Math.min(dL, dR, dN, dS);
+          if (m === dL) position.x = b.minX;
+          else if (m === dR) position.x = b.maxX;
+          else if (m === dN) position.z = b.minZ;
+          else position.z = b.maxZ;
         }
       }
     } else if (phase === 'throne_ready') {

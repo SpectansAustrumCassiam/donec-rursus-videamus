@@ -1,6 +1,23 @@
 import { Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+// Keep the original first draw for GPU warm-up. Afterward Three can skip
+// rigid meshes outside each camera's view (main, reflection, or shadow).
+export function cullRigidMeshesAfterFirstDraw(root) {
+  root.traverse((mesh) => {
+    const bounds = mesh.geometry?.boundingSphere;
+    if (!mesh.isMesh || mesh.frustumCulled || mesh.isSkinnedMesh || mesh.isInstancedMesh
+        || mesh.morphTargetInfluences?.length || !bounds
+        || ![bounds.radius, bounds.center.x, bounds.center.y, bounds.center.z].every(Number.isFinite)) return;
+    const onAfterRender = mesh.onAfterRender;
+    mesh.onAfterRender = function (...args) {
+      onAfterRender.apply(this, args);
+      this.frustumCulled = true;
+      this.onAfterRender = onAfterRender;
+    };
+  });
+}
+
 export const originalModels = Object.freeze({
   chengye: { mirror: 'chengye-seated.glb', original: '程野model.glb', label: '程野' },
   jiangan: { mirror: 'jiangan-standing.glb', original: '江岸 model.glb', label: '江岸' },

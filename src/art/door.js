@@ -180,9 +180,11 @@ export function createDoor(scene, x, y, z, garden = false, { startOpen = false, 
     },
     constrain(position, previous) {
       const dx = Math.abs(position.x - x);
-      if (dx > width || Math.abs(position.z - z) > 0.25) return;
-      if (dx > clearance || elapsed < walkableAt) {
-        position.z = z + (previous.z >= z ? 0.25 : -0.25);
+      const closed = elapsed < walkableAt;
+      const depth = closed && !garden ? 0.50 : 0.25;
+      if (dx > width || Math.abs(position.z - z) > depth) return;
+      if (dx > clearance || closed) {
+        position.z = z + (previous.z >= z ? depth : -depth);
       }
     },
     crossed(position, previous) {

@@ -7,7 +7,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
-import { collectSceneTextures, loadOriginalModel } from './source-gltf.js';
+import { collectSceneTextures, cullRigidMeshesAfterFirstDraw, loadOriginalModel } from './source-gltf.js';
 import { THRONE_CENTER } from './kongshui-mist.js';
 
 const EAT_PROMPT_FRONT_RANGE = 2.0; // 龙椅正面台阶前 2 米内（含站在台阶/座面上）可触发提示
@@ -193,6 +193,7 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     const centerX = (box.min.x + box.max.x) * 0.5;
     const centerZ = (box.min.z + box.max.z) * 0.5;
     throne.position.set(-centerX, -box.min.y, -centerZ);
+    cullRigidMeshesAfterFirstDraw(throne);
     root.add(throne);
     root.updateMatrixWorld(true);
     throneLoaded = true;
@@ -230,6 +231,7 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
       const cx = (box.min.x + box.max.x) * 0.5;
       const cz = (box.min.z + box.max.z) * 0.5;
       cup.position.set(-cx, -box.min.y, -cz);
+      cullRigidMeshesAfterFirstDraw(cup);
       entry.holder.add(cup);
       entry.holder.updateMatrixWorld(true);
       entry.loaded = true;
@@ -350,7 +352,10 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
           position.z = center.z + SEAT_WALK_MIN_Z;
         }
         const curLz = position.z - center.z;
-        const maxHalfX = curLz < TOP_LANDING_Z_MIN ? SEAT_WALK_HALF_X : STAIR_WALK_HALF_X;
+        const baseHalfX = curLz < TOP_LANDING_Z_MIN ? SEAT_WALK_HALF_X : STAIR_WALK_HALF_X;
+        const heading = player?.actor?.rotation?.y ?? 0;
+        const sideways = Math.abs(Math.sin(heading));
+        const maxHalfX = Math.max(0.12, baseHalfX - sideways * (curLz < TOP_LANDING_Z_MIN ? 0.12 : 0.16));
         if (lx < -maxHalfX) position.x = center.x - maxHalfX;
         else if (lx > maxHalfX) position.x = center.x + maxHalfX;
       }

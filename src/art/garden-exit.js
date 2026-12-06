@@ -45,7 +45,7 @@ export function createGardenRiverWalk(isReady) {
     for (const offset of [-.35, 0, .37]) {
       const bx = x + sx * offset, bz = z + cz * offset;
       if (bz < NEAR_BANK + .13 && bz > FAR_BANK - .13 &&
-          (!open || Math.abs(bx - PATH_X) > DECK_HALF_WIDTH - .20)) return false;
+          (!open || Math.abs(bx - PATH_X) > DECK_HALF_WIDTH - .26)) return false;
       if (Math.abs(bx - BOX.x) < .30 && Math.abs(bz - BOX.z) < .22) return false;
     }
     return true;

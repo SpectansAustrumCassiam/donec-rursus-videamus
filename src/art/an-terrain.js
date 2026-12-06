@@ -518,7 +518,7 @@ export function carveRuinModelGeometry(root, predicate) {
 }
 
 // 可进入的海边涂鸦老屋：直接把正字涂鸦连续喷绘在原版 破损老屋.glb 自身墙面上（内外全部正字不镜像、不断开、无空气墙）
-function addWalkableGraffitiHouse(scene, circleColliders) {
+function addWalkableGraffitiHouse(scene, circleColliders, wallColliders) {
   const group = new T.Group();
   group.name = '可进入的海边涂鸦老屋';
   const cx = HOUSE_CENTER.x;
@@ -598,12 +598,19 @@ function addWalkableGraffitiHouse(scene, circleColliders) {
     group.updateMatrixWorld(true);
   }, new GLTFLoader());
 
-  // 仅保留四个角柱防穿模圆体，彻底取消整圈封闭空气墙，走进去走出来完全自由无卡阻
+  // 四个角柱防穿模圆体 + 三面实墙与东墙门洞两侧 AABB（大门洞 z ∈ [cz-1.7, cz+1.7] 保持完全畅通）
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       circleColliders.push({ x: cx + sx * 4.3, z: cz + sz * 4.5, r: 0.55 });
     }
   }
+  wallColliders.push(
+    { minX: cx - 4.55, maxX: cx - 3.85, minZ: cz - 4.65, maxZ: cz + 4.65 }, // 西实墙
+    { minX: cx - 4.55, maxX: cx + 4.55, minZ: cz - 4.65, maxZ: cz - 3.95 }, // 北实墙
+    { minX: cx - 4.55, maxX: cx + 4.55, minZ: cz + 3.95, maxZ: cz + 4.65 }, // 南实墙
+    { minX: cx + 3.85, maxX: cx + 4.55, minZ: cz - 4.65, maxZ: cz - DOOR_HALF_W }, // 东墙北侧
+    { minX: cx + 3.85, maxX: cx + 4.55, minZ: cz + DOOR_HALF_W, maxZ: cz + 4.65 }, // 东墙南侧
+  );
 
   const interiorBounce = new T.PointLight('#ffe2c2', 2.4, 15.0, 1.4);
   interiorBounce.position.set(cx + 0.6, floorY + 2.7, cz);
@@ -1153,7 +1160,7 @@ export function createAnTerrain(scene, { noise, clock, sun }) {
 
   const loads = [];
   addBeachPebbles(scene);
-  loads.push({ label: '老屋', load: addWalkableGraffitiHouse(scene, circleColliders) });
+  loads.push({ label: '老屋', load: addWalkableGraffitiHouse(scene, circleColliders, wallColliders) });
   addDistantBayStructures(scene);
   addPrideFlagsRow(scene, clock, circleColliders);
   const potatoTree = addPotatoTree(scene, circleColliders);
