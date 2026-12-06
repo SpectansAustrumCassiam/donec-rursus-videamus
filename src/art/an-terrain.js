@@ -5,6 +5,7 @@
 
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadOriginalModel, originalModels } from './source-gltf.js';
 import { seeded } from './coast-atmosphere.js';
 import { createCrimsonPawprints, crimsonPawprintRelief } from './crimson-pawprints.js';
 import { anShoreX, anShoreDistance, anSwashShader } from './an-sea-sky.js';
@@ -900,12 +901,9 @@ function addPotatoTree(scene, circleColliders) {
     }
   };
 
-  // 加载 12.5MB 高精细真实 3D 树木模型，并将红叶平滑转为自然浓郁的海边树冠绿叶（树干树皮保持原色！）
-  const loader = new GLTFLoader();
-  const baseUrl = import.meta.env.BASE_URL;
   const TREE_SCALE = 6.2;
 
-  loader.load(baseUrl + 'models/' + encodeURIComponent('红枫树.glb'), (gltf) => {
+  const load = loadOriginalModel(originalModels.potatoTree, (gltf) => {
     const tree = gltf.scene;
     tree.name = '土豆树真实3D树体';
     const canopyCandidates = [];
@@ -993,7 +991,7 @@ function addPotatoTree(scene, circleColliders) {
   circleColliders.push({ x: tx, z: tz, r: 1.25 });
 
   return {
-    group,
+    group, load,
     update(t) {
       for (const h of hangingItems) {
         h.node.rotation.z = Math.sin(t * h.speed + h.phase) * 0.048;

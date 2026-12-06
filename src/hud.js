@@ -76,7 +76,7 @@ export class Hud {
   }
 
   setSceneLoading(message, retry = null) {
-    const text = retry ? '第二幕加载失败，点一下重试。' : message ?? '';
+    const text = message ?? '';
     if (this.sceneLoadingText.textContent !== text) this.sceneLoadingText.textContent = text;
     this.sceneLoading.hidden = !message;
     this.sceneLoadingRetry.hidden = !retry;

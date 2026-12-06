@@ -14,6 +14,7 @@ import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { steerFox } from '../art/fox-steering.js';
 import { createKongshuiSky, SPHERE_CENTER } from '../art/kongshui-sky.js';
 import { createKongshuiMist, THRONE_CENTER } from '../art/kongshui-mist.js';
+import { prepareModels } from '../art/source-gltf.js';
 import { createKongshuiWater, WATER_Y } from '../art/kongshui-water.js';
 import { createKongshuiFish } from '../art/kongshui-fish.js';
 import { createKongshuiThrone } from '../art/kongshui-throne.js';
@@ -291,6 +292,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     scene,
     look,
     interactions: throne.interactions,
+    prepareRender: () => prepareModels(hud, [{ label: '狐狸', load: fox.load }]),
     enter() {
       elapsed = introElapsed = 0;
       idleSeconds = 0;

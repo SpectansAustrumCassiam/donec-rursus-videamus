@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { originalModels } from '../src/art/source-gltf.js';
 import { cp, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
@@ -33,3 +35,13 @@ console.log('Offline edition built in dist/play.html');
 
 await cp(new URL('THIRD-PARTY-LICENSES/', root), new URL('dist/licenses/', root), { recursive: true });
 await cp(new URL('LICENSE', root), new URL('dist/LICENSE', root));
+
+for (const { original, mirror } of Object.values(originalModels)) {
+  const source = new URL('public/models/' + encodeURIComponent(original), root);
+  const destination = new URL('dist/models/' + mirror, root);
+  await cp(source, destination);
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const hash = digest(await readFile(source));
+  if (hash !== digest(await readFile(destination))) throw new Error(`模型镜像校验失败：${mirror}`);
+  console.log(`${mirror} SHA-256 ${hash}`);
+}

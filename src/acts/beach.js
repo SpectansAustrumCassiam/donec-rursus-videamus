@@ -2,6 +2,7 @@ import * as T from 'three';
 import { groundShadow } from '../art/contact.js';
 import { disposeScene } from '../act-manager.js';
 import { createWatcher, createStandingJiangAn } from '../art/beach-watcher.js';
+import { originalModels, preloadModel, prepareModels } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { steerFox } from '../art/fox-steering.js';
 import { createBeachMovement } from '../art/beach-movement.js';
@@ -176,19 +177,12 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
     look: coast.look,
     interactions,
     prepareRender() {
-      // Don't reveal an empty shore while the seated Cheng Ye model is downloading.
-      if (isFromKongshui) return true;
-      if (beachDebug.npcLoaded) {
-        hud.setSceneLoading(null);
-        return true;
-      }
-      hud.setSceneLoading('正在加载第二幕…', beachDebug.npcError ? () => {
-        beachDebug.npcError = null;
-        npc.retry();
-      } : null);
-      return false;
+      const models = [{ label: '狐狸', load: fox.load }];
+      if (!isFromKongshui) models.push({ label: '程野', load: npc.load });
+      return prepareModels(hud, models);
     },
     enter() {
+      if (isFromKongshui) preloadModel(originalModels.potatoTree);
       const x = 0, z = 3.2, yaw = -.075;
       const pitch = T.MathUtils.degToRad(15);
       const behind = 6, clearance = 2.5;

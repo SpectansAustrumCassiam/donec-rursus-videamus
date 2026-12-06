@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadOriginalModel, originalModels } from './source-gltf.js';
 import { createFoxQuadruped, FOX_WALK_SPEED } from './fox-quadruped-bridge.js';
 
 export { FOX_WALK_SPEED };
@@ -8,7 +8,7 @@ export function createFoxModel(ground, options = {}) {
   const root = new T.Group();
   root.rotation.order = 'YXZ';
   let gait, idleMixer;
-  new GLTFLoader().load(import.meta.env.BASE_URL + 'models/狐狸.glb', (gltf) => {
+  const load = loadOriginalModel(originalModels.fox, (gltf) => {
     gltf.scene.traverse((node) => {
       if (!node.isMesh) return;
       node.frustumCulled = false;
@@ -34,7 +34,7 @@ export function createFoxModel(ground, options = {}) {
     if (Number.isFinite(base)) gltf.scene.position.y += root.position.y - base;
   });
   return {
-    root,
+    root, load,
     update({ delta, speed, seat = 0, lie = false, lookAt = null, eatPose = null, onPawContact }) {
       if (gait) {
         gait.update({ delta, speed, seat, lie, lookAt, eatPose, onPawContact });

@@ -1,5 +1,6 @@
 import { Box3, Group, MathUtils, Quaternion, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadOriginalModel, originalModels } from './source-gltf.js';
 
 const SEATED_HEIGHT = .78;
 const STANDING_HEIGHT = 1.75;
@@ -80,33 +81,12 @@ export function createWatcher({ onLoaded, onError } = {}) {
     onLoaded?.();
   }
 
-  let controller;
-  async function load(retry = false) {
-    controller?.abort();
-    const attempt = new AbortController();
-    controller = attempt;
-    const timeout = setTimeout(() => attempt.abort(), 20000);
-    try {
-      const result = await fetch(url, { signal: attempt.signal, cache: retry ? 'reload' : 'default' });
-      if (!result.ok) throw new Error(`程野模型加载失败：HTTP ${result.status}`);
-      const data = await result.arrayBuffer();
-      clearTimeout(timeout);
-      const model = await loader.parseAsync(data, loader.resourcePath);
-      if (controller === attempt) attachModel(model);
-    } catch (error) {
-      if (controller === attempt) onError(error);
-    } finally {
-      clearTimeout(timeout);
-    }
+  if (onError) {
+    const load = loadOriginalModel(originalModels.chengye, attachModel, loader);
+    return { root, load, cancel: load.cancel };
   }
-
-  if (onError) load();
-  else loader.load(url, attachModel);
-  return {
-    root,
-    retry: () => load(true),
-    cancel() { const pending = controller; controller = undefined; pending?.abort(); },
-  };
+  loader.load(url, attachModel);
+  return { root };
 }
 
 // 零外部依赖的站立江岸加载器：直接加载 public/models/江岸 model.glb，并将双臂自然下垂

@@ -7,6 +7,7 @@
 
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
+import { prepareModels } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { createAnSeaSky, anShoreX } from '../art/an-sea-sky.js';
 import { createAnTerrain, HOUSE_CENTER, POTATO_TREE_POS } from '../art/an-terrain.js';
@@ -164,6 +165,7 @@ export function createAn(context) {
     look,
     interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...ruinThrone.interactions,
       ...(returnTarget ? [returnTarget] : []), ...(portal ? [portal.interaction] : [])],
+    prepareRender: () => prepareModels(hud, [{ label: '狐狸', load: fox.load }, { label: '土豆树', load: potatoTree.load }]),
     enter() {
       clock.value = 0;
       activeNameTag = null;
