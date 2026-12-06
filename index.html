@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#231e20">
+    <link rel="icon" href="data:,">
+    <title>Donec Rursus Videamus</title>
+  </head>
+  <body>
+    <main id="world"></main>
+    <div id="veil" aria-hidden="true"></div>
+    <div id="story-title" hidden>
+      <h1 lang="la">Donec rursus videamus</h1>
+      <div class="story-dedication" lang="zh-CN">
+        <p>致我的朋友们 谢谢你们的存在</p>
+        <p>直到我们再次相见</p>
+      </div>
+    </div>
+    <p id="ending-title" lang="zh-CN" aria-live="polite" hidden>游戏结束</p>
+    <p id="npc-name" lang="zh-CN" hidden></p>
+    <div id="dialogue" aria-live="polite" hidden>
+      <p id="dialogue-speaker"></p>
+      <p id="dialogue-line"></p>
+      <button id="dialogue-next" type="button"><kbd aria-hidden="true">E</kbd><span>继续</span></button>
+    </div>
+    <button id="pause" type="button" aria-label="暂停" title="暂停（Esc）" hidden><span aria-hidden="true"></span></button>
+    <div id="aim" aria-hidden="true" hidden></div>
+    <div id="interaction-prompt" aria-live="polite" aria-hidden="true">
+      <button type="button" aria-keyshortcuts="E" disabled><kbd aria-hidden="true">E</kbd><span>开门</span></button>
+    </div>
+    <div id="stick" aria-label="移动摇杆" hidden><span></span></div>
+    <p id="hint" hidden></p>
+    <section id="menu" hidden><button id="start"></button></section>
+    <noscript>请启用 JavaScript 进入岛屿。</noscript>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

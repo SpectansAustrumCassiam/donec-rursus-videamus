@@ -1,0 +1,10 @@
+vinish.dev Free VFX — Water Splashes and Ripples
+https://vinish.dev/free-vfx/water-splashes-and-ripples
+Author: vinish.dev
+
+The Kongshui waterfall droplet & impact splash sprite aesthetics in src/art/kongshui-waterfalls.js reference the water splash sprite design from vinish.dev.
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+You are free to share and adapt the material for any purpose, even commercially, under the condition of giving appropriate credit, providing a link to the license, and indicating if changes were made.

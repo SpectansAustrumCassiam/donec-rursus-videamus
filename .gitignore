@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# 本地开发归档（录像、参考图、Blender源文件、旧启动页及未使用的备用模型）
+_dev_archive/
+
+exports/

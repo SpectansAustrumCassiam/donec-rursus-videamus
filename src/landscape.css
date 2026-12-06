@@ -1,0 +1,55 @@
+#game-portrait-hint { display: none; }
+html[data-game-portrait] #game-portrait-hint {
+  position: fixed;
+  z-index: 40;
+  top: var(--game-top, 0px);
+  left: var(--game-left, 0px);
+  width: var(--game-width, 100vw);
+  height: var(--game-height, 100dvh);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: #171d25;
+  color: #f0e5d0;
+  font: 400 1.1rem/1.4 "Songti SC", serif;
+  touch-action: none;
+}
+
+html[data-game-mobile] :is(#world,#veil,#story-title,#ending-title) {
+  inset: auto;
+  left: var(--game-left, 0px);
+  top: var(--game-top, 0px);
+  width: var(--game-width, 100vw);
+  height: var(--game-height, 100dvh);
+}
+html[data-game-mobile] #stick {
+  bottom: max(13px, calc(env(safe-area-inset-bottom) + 9px));
+  left: max(16px, calc(env(safe-area-inset-left) + 12px));
+  width: clamp(70px, 22dvh, 95px);
+  height: clamp(70px, 22dvh, 95px);
+}
+html[data-game-mobile] #interaction-prompt {
+  bottom: max(22px, calc(env(safe-area-inset-bottom) + 14px));
+  left: auto;
+  right: max(22px, calc(env(safe-area-inset-right) + 16px));
+  transform: none;
+}
+html[data-game-mobile] #npc-name {
+  bottom: max(18dvh, 4.2rem);
+}
+html[data-game-mobile] #dialogue {
+  bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
+  width: min(62vw, 34rem);
+  padding: .75rem 1.05rem .65rem;
+}
+html[data-game-mobile] #dialogue-next { min-height: 44px; pointer-events: auto; }
+html[data-game-mobile] .story-letter-reader {
+  width: calc(var(--game-width, 100vw) - max(18px, env(safe-area-inset-left) + env(safe-area-inset-right) + 16px));
+  height: calc(var(--game-height, 100dvh) - max(16px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 14px));
+}
+html[data-game-mobile] .story-letter-sheet {
+  padding: max(51px, env(safe-area-inset-top) + 44px) clamp(21px, 4vw, 65px) clamp(21px, 6dvh, 45px);
+}
+html[data-game-mobile] .story-letter-writing { font-size: clamp(18px, 5.5dvh, 26px); }

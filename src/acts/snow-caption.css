@@ -1,0 +1,31 @@
+#winter-stoat-caption,
+#winter-steel-egg-caption {
+  position: fixed;
+  inset-inline: 0;
+  bottom: max(3rem, 8vh, env(safe-area-inset-bottom));
+  margin: 0;
+  padding-inline: .5rem;
+  color: #e8e4da;
+  font: 400 clamp(.7rem, 3.35vw, 1.25rem)/1.5 "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
+  text-align: center;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px #252525, 0 1px 8px #252525a6;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity .5s ease, visibility 0s linear .5s;
+}
+
+#winter-stoat-caption.is-visible {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+#winter-steel-egg-caption { transition: none; }
+#winter-steel-egg-caption.is-visible { visibility: visible; }
+
+@media (pointer: coarse) {
+  #winter-stoat-caption,
+  #winter-steel-egg-caption { bottom: calc(max(24px, env(safe-area-inset-bottom)) + 104px); }
+}

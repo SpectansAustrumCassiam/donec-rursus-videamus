@@ -1,0 +1,184 @@
+@font-face {
+  font-family: "Story Guange";
+  src: url("/fonts/story-guange.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+.story-letter-reader {
+  width: calc(100vw - clamp(18px, 5vw, 70px));
+  height: calc(100dvh - clamp(18px, 6vh, 62px));
+  max-width: 1550px;
+  max-height: none;
+  border: 0;
+  padding: 0;
+  margin: auto;
+  background: transparent;
+  overflow: visible;
+  color: #392c22;
+}
+
+.story-letter-reader::backdrop {
+  background: rgba(12, 17, 23, .63);
+}
+
+.story-letter-sheet {
+  box-sizing: border-box;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: clamp(24px, 6vw, 84px);
+  background-color: #d6bf93;
+  background-image: linear-gradient(90deg, transparent 31%, #70573820 33%, #fce2b739 34%, transparent 36%, transparent 65%, #82644022 67%, transparent 69%), linear-gradient(0deg, transparent 48%, #876e4d1f 50%, #fbe4bb35 51%, transparent 53%), var(--letter-fibers);
+  box-shadow: inset 0 0 clamp(30px, 6vw, 96px) #50381955, 0 12px 55px #11182080;
+  clip-path: polygon(.45% .6%, 99.76% 0, 99.5% 98.9%, 1% 99.7%, 0 54%);
+}
+
+.story-letter-reader[open] .story-letter-sheet {
+  animation: island-letter-unfold 650ms cubic-bezier(.2,.78,.28,1) both;
+}
+
+.story-letter-writing {
+  width: 100%;
+  height: 100%;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  white-space: pre-wrap;
+  overflow: auto hidden;
+  font: 400 clamp(21px, 2.35vw, 32px)/1.6 "Story Guange", "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "DFKai-SB", serif;
+  letter-spacing: .065em;
+  scrollbar-width: thin;
+  scrollbar-color: #8a7453 #cdb68d;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+}
+
+.story-letter-copy, .story-letter-signature {
+  margin: 0;
+}
+
+.story-letter-writing:focus-visible {
+  outline: 1px solid #88724c55;
+  outline-offset: 3px;
+}
+
+.story-letter-signature {
+  margin-block-start: 1em;
+}
+
+.story-letter-close {
+  position: absolute;
+  top: max(7px, env(safe-area-inset-top));
+  right: max(9px, env(safe-area-inset-right));
+  min-width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  color: #59462e;
+  background: transparent;
+  font: 400 12px/1 "Songti SC", serif;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 9px;
+  cursor: pointer;
+}
+.story-letter-close kbd {
+  border: 1px solid currentColor;
+  padding: 3px 4px;
+  border-radius: 4px;
+  font: 400 10px/1 sans-serif;
+}
+
+.story-letter-close:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: -7px;
+}
+
+/* Use the existing blank paper margin below the writing. */
+.story-letter-pages,
+.story-letter-swipe {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 7px;
+  margin: 0;
+  text-align: center;
+  font: 400 14px/1.25 "Songti SC", serif;
+  color: #59462e;
+}
+
+.story-letter-pages {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  pointer-events: none;
+}
+
+.story-letter-pages button {
+  min-height: 28px;
+  padding: 4px 10px;
+  color: inherit;
+  font: inherit;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.story-letter-pages button:not(:disabled):is(:hover, :focus-visible) {
+  border-color: #8a745367;
+  background: #70573812;
+}
+
+.story-letter-pages button:disabled {
+  opacity: .43;
+  cursor: default;
+}
+
+.story-letter-swipe {
+  display: none;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+html[data-game-mobile] .story-letter-pages { display: none; }
+html[data-game-mobile] .story-letter-swipe { display: block; bottom: 4px; }
+html[data-game-mobile] .story-letter-writing { touch-action: pan-y; }
+
+@media (max-width: 760px) {
+  html:not([data-game-mobile]) .story-letter-sheet {
+    padding-block-start: max(48px, 6vw);
+    padding-block-end: max(38px, 6vw);
+  }
+}
+
+.story-letter-landscape {
+  display: none;
+}
+
+html[data-game-portrait] .story-letter-reader[open] .story-letter-landscape {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #f0e5d0;
+  background: #171d25;
+  font: 400 1.1rem/1.4 "Songti SC", serif;
+}
+
+@keyframes island-letter-unfold {
+  0% { opacity: 0; transform: perspective(950px) rotateX(-53deg) scale(.35, .13); }
+  48% { opacity: 1; transform: perspective(950px) rotateX(-9deg) scale(.82, .68); }
+  100% { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-letter-reader[open] .story-letter-sheet { animation: none; }
+}
+
+@media (pointer: coarse) {
+  .story-letter-close kbd { display: none; }
+}

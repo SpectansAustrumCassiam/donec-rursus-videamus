@@ -1,0 +1,28 @@
+halo-above-the-clouds
+https://github.com/Leonxlnx/halo-above-the-clouds/tree/1d08819aea2381cc3738da6fe19f33931fcfb409
+Reference for separating the cloud bank layout, billow relief, and atmospheric color, and layering world-space snow and rock at changing slopes. The winter scene adapts the bank layout, 3D billow relief and optical-depth ray integration in src/render/winter-clouds.js. It uses a local procedural noise volume and the existing procedural snow peaks.
+
+MIT License
+
+Copyright (c) 2026 Leon Lin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party data (terrain elevation, textures, sky HDRIs) and the film's music
+keep their own licenses; see "Credits" in README.md.

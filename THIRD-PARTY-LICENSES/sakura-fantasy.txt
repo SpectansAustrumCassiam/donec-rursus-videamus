@@ -1,0 +1,35 @@
+sakura-fantasy
+https://github.com/billpwchan/sakura-fantasy/tree/6eb8ded
+Copyright (c) 2026 Bill Chan
+The snow station uses branchlet tiers and rolled photo sprays from src/world/trees.js as a reference for its pine and cedar. It follows independent seeded drifting in src/fx/fx.js for winter leaf particles.
+
+The maple atlas, public/textures/winter/maple-atlas.webp, was rendered by the Sakura Fantasy pipeline from the CC0 Japanese maple scan by ffish.asia / floraZia. It is tracked separately from the MIT source code:
+https://github.com/billpwchan/sakura-fantasy/blob/6eb8ded/CREDITS.md
+https://sketchfab.com/3d-models/cc0-japanese-maple-acer-palmatum-889aca0c32e64d84b03c1630246b4d7b
+https://creativecommons.org/publicdomain/zero/1.0/
+The conifer atlas, public/textures/winter/conifer-atlas.webp, was rendered by Sakura Fantasy from CC0 Japanese black pine and Japanese cedar scans by ffish.asia / floraZia. See the same upstream CREDITS.md.
+
+MIT License
+
+Copyright (c) 2026 Bill Chan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The MIT licence covers the source code. Third-party assets under public/assets keep their own licences, listed in
+CREDITS.md.

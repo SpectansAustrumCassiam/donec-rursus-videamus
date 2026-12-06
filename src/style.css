@@ -1,0 +1,283 @@
+:root {
+  color-scheme: dark;
+  --paper: #fff4df;
+  --ink: #251f1e;
+  font-family: "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  color: var(--paper);
+  background: var(--ink);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; overflow: hidden; }
+#world, #veil, #menu { position: fixed; inset: 0; }
+#world { touch-action: none; overflow: hidden; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+canvas:focus { outline: none; }
+#veil { background: #080708; opacity: 0; pointer-events: none; }
+#veil[data-story] { background: #000; }
+#story-title {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #fff;
+  font: 400 clamp(1.1rem, 4.2vw, 2.4rem)/1.2 Baskerville, "Iowan Old Style", Georgia, serif;
+  letter-spacing: .025em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#story-title h1 {
+  margin: 0;
+  font: inherit;
+}
+.story-dedication {
+  position: absolute;
+  top: calc(50% + clamp(2.9rem, 11vh, 5.3rem));
+  inset-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+  display: grid;
+  gap: clamp(.38rem, 1.2vh, .82rem);
+  text-align: center;
+  font: 400 clamp(.75rem, 2.6vw, 1.05rem)/1.45 "Songti SC", "Noto Serif CJK SC", serif;
+}
+.story-dedication p { margin: 0; }
+#ending-title {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #eee8dc;
+  font: 400 clamp(1.15rem, 4vw, 1.65rem)/1.4 "Songti SC", "Noto Serif CJK SC", serif;
+  letter-spacing: .16em;
+  pointer-events: none;
+}
+#npc-name {
+  position: fixed;
+  left: 50%;
+  bottom: max(13vh, 4.5rem);
+  transform: translateX(-50%);
+  margin: 0;
+  color: #fff6e6;
+  font: 400 1.05rem/1.4 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  letter-spacing: .24em;
+  padding-left: .24em;
+  text-shadow: 0 1px 6px #140f12cc;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#dialogue {
+  position: fixed;
+  left: 50%;
+  bottom: max(6.5vh, 2.2rem);
+  transform: translateX(-50%);
+  width: min(88vw, 34rem);
+  padding: 1.05rem 1.45rem .85rem;
+  border-radius: 10px;
+  border: 1px solid #f3e4d038;
+  background: linear-gradient(180deg, #1b1417cc, #130e10de);
+  box-shadow: 0 10px 32px #0b070980, inset 0 1px 0 #fff5e814;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .45rem;
+  text-align: left;
+  color: #fff6e6;
+  pointer-events: none;
+  transition: opacity .26s ease-out;
+}
+#dialogue[hidden] { display: none; }
+#dialogue-speaker {
+  margin: 0;
+  font: 400 .88rem/1.3 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  letter-spacing: .24em;
+  color: #e6cbb0d9;
+}
+#dialogue-line {
+  margin: 0;
+  font: 400 clamp(1.02rem, 2.1vw, 1.24rem)/1.65 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  letter-spacing: .12em;
+  color: #fff8ee;
+}
+#dialogue-next {
+  margin: .1rem 0 0;
+  align-self: flex-end;
+  padding: .25rem .45rem;
+  background: transparent;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  font: 400 .78rem/1.2 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  letter-spacing: .16em;
+  color: #f3e4d0a6;
+  pointer-events: auto;
+}
+#dialogue-next kbd {
+  font-family: inherit;
+  font-size: .78rem;
+  padding: .08rem .35rem;
+  border-radius: 4px;
+  border: 1px solid #f3e4d045;
+  color: #fff6e6e0;
+}
+#menu {
+  display: flex;
+  align-items: flex-end;
+  padding: 4vw 5.7vw max(6.7vh, env(safe-area-inset-bottom));
+  background: linear-gradient(0deg, #151418ba, #19161a50 18%, transparent 48%);
+}
+.menu-content { min-width: 0; }
+h1 {
+  margin: 0 0 1.3rem;
+  font: italic 400 clamp(2.85rem, 4.7vw, 5rem)/.91 Baskerville, "Baskerville Old Face", Georgia, serif;
+  letter-spacing: -.047em;
+  text-shadow: 0 2px 14px #17141366;
+}
+button {
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button:focus-visible { outline: 2px solid #fff3d1; outline-offset: 5px; }
+button:disabled { cursor: wait; opacity: .62; }
+#start {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: .83rem;
+  padding: 0 .65rem 0 0;
+  background: transparent;
+  font-size: 1rem;
+  letter-spacing: .2em;
+  text-shadow: 0 1px 4px #1a1418;
+}
+.play-mark {
+  display: grid;
+  place-items: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 50%;
+  background: #fff2dce8;
+  box-shadow: 0 1px 15px #261c192e;
+  transition: transform .18s ease-out, background .18s ease-out;
+}
+.play-mark::after {
+  content: '';
+  border-block: 4px solid transparent;
+  border-left: 7px solid #3b302b;
+  transform: translateX(1px);
+}
+#start:active .play-mark { transform: scale(.95); }
+#menu-help, #hint {
+  margin: 0;
+  font: 400 .76rem/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #fffaef;
+  text-shadow: 0 1px 4px #19181c;
+}
+#menu-help {
+  position: absolute;
+  right: 4.5vw;
+  bottom: max(6.8vh, env(safe-area-inset-bottom));
+}
+.touch-help { display: none; }
+#hint {
+  position: fixed;
+  bottom: max(1.4rem, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 85vw;
+  text-align: center;
+  pointer-events: none;
+  padding: .3rem .75rem;
+  background: #282725a1;
+  border-radius: 2px;
+}
+#pause {
+  position: fixed;
+  top: max(.7rem, env(safe-area-inset-top));
+  right: max(.75rem, env(safe-area-inset-right));
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+}
+#pause span {
+  width: 8px;
+  height: 12px;
+  border-inline: 2px solid #fffaed;
+  filter: drop-shadow(0 1px 2px #332d2a);
+}
+#aim {
+  position: fixed;
+  pointer-events: none;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 100%;
+  background: #fff3debd;
+  box-shadow: 0 1px 4px #30272b;
+}
+#aim.tracking::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 100%;
+  background: conic-gradient(#ffefd9 var(--sweep), #fff3df28 0);
+  mask-image: radial-gradient(circle, transparent 56%, black 61%);
+}
+#stick {
+  position: fixed;
+  display: none;
+  left: max(22px, env(safe-area-inset-left));
+  bottom: max(24px, env(safe-area-inset-bottom));
+  width: 92px;
+  height: 92px;
+  place-items: center;
+  border: 1px solid #fff5dd73;
+  border-radius: 50%;
+  background: #26262130;
+  touch-action: none;
+  user-select: none;
+}
+#stick span {
+  width: 33px;
+  height: 33px;
+  border: 1px solid #fff5dd8a;
+  border-radius: inherit;
+  background: #ffefd643;
+  transform: translate(var(--dx, 0), var(--dy, 0));
+}
+@media (hover: hover) {
+  #start:hover .play-mark { transform: scale(1.06); background: #fff6e6; }
+}
+@media (max-width: 700px) {
+  #menu { padding: 1.5rem 7vw max(5.8rem, calc(env(safe-area-inset-bottom) + 4.4rem)); }
+  #menu-help { right: auto; left: 7vw; bottom: max(1.3rem, env(safe-area-inset-bottom)); }
+}
+@media (max-height: 460px) and (min-width: 590px) {
+  #menu { padding: 1.5rem 5vw; }
+  h1 { font-size: 2.6rem; margin-bottom: .65rem; }
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .desktop-help { display: none; }
+  .touch-help { display: inline; }
+  #stick { display: grid; }
+  #hint { bottom: max(1rem, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 350px) {
+  #stick { left: max(12px, env(safe-area-inset-left)); width: 80px; height: 80px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+#menu, #pause, #hint, #aim { display: none !important; }

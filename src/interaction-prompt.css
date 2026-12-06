@@ -1,0 +1,59 @@
+#interaction-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: 120px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  height: 22px;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+}
+#interaction-prompt.is-visible {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity .4s ease;
+}
+#interaction-prompt button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font: 400 15px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  white-space: nowrap;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, .45);
+  opacity: 1;
+  animation: interaction-breathe 2s ease-in-out infinite paused;
+}
+#interaction-prompt.is-visible button {
+  animation-play-state: running;
+}
+#interaction-prompt kbd {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #fff;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+}
+#interaction-prompt span {
+  letter-spacing: 4px;
+}
+@keyframes interaction-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .85; }
+}
+@media (pointer: coarse), (max-width: 600px) {
+  #interaction-prompt.is-visible button { pointer-events: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #interaction-prompt.is-visible { transition: none; }
+  #interaction-prompt button { animation: none; }
+}
