@@ -33,7 +33,7 @@ const EAT_CHEW_END = 1.95;
 const EAT_TOTAL    = 2.50;
 const FADE_OUT_SECONDS = 2.0;
 
-export function createKongshui({ player, hud, renderer, noise, reducedMotion, goTo, cupJourney }) {
+export function createKongshui({ player, hud, renderer, noise, reducedMotion, goTo, cupJourney, handheld = false }) {
   const scene = new T.Scene();
   scene.name = '空水（狐狸的梦）';
 
@@ -72,7 +72,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
 
   const sky = createKongshuiSky(scene);
   const mist = createKongshuiMist(scene);
-  const water = createKongshuiWater(scene, { renderer, noise });
+  const water = createKongshuiWater(scene, { renderer, noise, handheld });
   const fish = createKongshuiFish(scene);
   const whale = createKongshuiWhale(scene);
   const throne = createKongshuiThrone(scene, {

@@ -226,7 +226,7 @@ const waterFragment = /* glsl */ `
   }
 `;
 
-export function createKongshuiWater(scene, { renderer, noise }) {
+export function createKongshuiWater(scene, { renderer, noise, handheld = false }) {
   const group = new T.Group();
   group.name = '空水真实水面';
 
@@ -265,10 +265,10 @@ export function createKongshuiWater(scene, { renderer, noise }) {
     }
   }
 
-  // 2. 高清 4x MSAA 真平面倒影缓冲
+  // 手机保留逐帧倒影与主画面抗锯齿，省去倒影缓冲的多重采样。
   const reflectionTarget = new T.WebGLRenderTarget(1024, 1024, {
     type: T.HalfFloatType,
-    samples: 4,
+    samples: handheld ? 0 : 4,
     minFilter: T.LinearFilter,
     magFilter: T.LinearFilter,
   });

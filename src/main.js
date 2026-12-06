@@ -52,7 +52,7 @@ const manager = new ActManager({
   beach_jiangan: (ctx) => createBeach({ ...ctx, fromKongshui: true }),
   garden: createGarden,
   snow: createSnow,
-  kongshui: createKongshui,
+  kongshui: (ctx) => createKongshui({ ...ctx, handheld }),
   an: createAn,
   an_egg: (ctx) => createAn({ ...ctx, forceEgg: true }),
   storm_island: createStormIsland,
