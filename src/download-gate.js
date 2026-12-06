@@ -8,7 +8,7 @@ import {
 import { fetchAsset } from './art/source-gltf.js';
 import { recordTiming } from './perf-timing.js';
 
-const DOWNLOAD_CONCURRENCY = 4;
+const DOWNLOAD_CONCURRENCY = 6;
 
 export async function runDownloadGate({
   onReady,
@@ -22,6 +22,7 @@ export async function runDownloadGate({
   const continueButton = document.getElementById('download-continue');
   const progressWrap = document.getElementById('download-progress-wrap');
   const progressBar = document.getElementById('download-progress-bar');
+  const progressPercent = document.getElementById('download-progress-percent');
   const statusLine = document.getElementById('download-status');
   const detailLine = document.getElementById('download-detail');
   const noteLine = document.getElementById('download-note');
@@ -71,28 +72,24 @@ export async function runDownloadGate({
     return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: manifest.length };
   }
 
-  // 无剧透进度显示：不展示当前下载的模型/人物/场景名称，仅显示百分比与无剧透进度条
+  // 无剧透进度显示：正常等待文字严格只显示「加载中…」，百分比独立显示在进度条旁
+  let lastRenderedKey = '';
   function renderProgress(errorMessage = null, detailOverride = null) {
     const { percent } = computeTotals();
+    const statusText = errorMessage ? errorMessage : (state.running ? '加载中…' : '');
+    const detailText = errorMessage ? (detailOverride ?? '') : '';
+    const renderKey = `${percent}|${statusText}|${detailText}`;
+    if (renderKey === lastRenderedKey) return;
+    lastRenderedKey = renderKey;
     if (progressBar) {
       progressBar.style.width = `${percent}%`;
       progressBar.setAttribute('aria-valuenow', String(percent));
     }
-    if (errorMessage) {
-      statusLine.textContent = errorMessage;
-      detailLine.textContent = detailOverride ?? '';
-      return;
+    if (progressPercent) {
+      progressPercent.textContent = `${percent}%`;
     }
-    if (state.running) {
-      statusLine.textContent = `加载中… ${percent}%`;
-      detailLine.textContent = '';
-    } else if (state.cachedSet.size > 0) {
-      statusLine.textContent = `已完成 ${percent}%`;
-      detailLine.textContent = '';
-    } else {
-      statusLine.textContent = '';
-      detailLine.textContent = '';
-    }
+    statusLine.textContent = statusText;
+    detailLine.textContent = detailText;
   }
 
   if (initialStatus.cachedCount > 0) {
@@ -162,7 +159,10 @@ export async function runDownloadGate({
       progressWrap.hidden = false;
       renderProgress();
 
-      const queue = items.filter((item) => !state.cachedSet.has(item.url));
+      // LPT（大文件优先）调度：大体积模型与 4K 贴图立即并行起跑，小文件自然填补尾端空槽，消除长尾等待
+      const queue = items
+        .filter((item) => !state.cachedSet.has(item.url))
+        .sort((a, b) => (b.bytes || 0) - (a.bytes || 0));
       let cursor = 0;
       let stopForQuota = false;
 
@@ -176,6 +176,7 @@ export async function runDownloadGate({
               refresh: isRetry,
               asBlob: false,
               storeInCache: true,
+              discardBody: true,
               onProgress(received, contentLength) {
                 if (contentLength > 0) state.itemTotal.set(item.url, Math.max(item.bytes, contentLength));
                 state.itemLoaded.set(item.url, received);

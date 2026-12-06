@@ -1,6 +1,6 @@
 import { LoadingManager, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { readCachedAsset, writeCachedAsset } from '../asset-cache.js';
+import { isCacheWriteLimited, readCachedAsset, writeCachedAsset, writeCachedStream } from '../asset-cache.js';
 import { recordTiming } from '../perf-timing.js';
 
 // Keep the original first draw for GPU warm-up. Afterward Three can skip
@@ -98,13 +98,62 @@ async function readResponse(response, label, controller, onProgress = null) {
   return bytes.buffer;
 }
 
+// 流式预下载直写缓存：保持无字节超时检测与真实进度，不在 JS 堆中累积大 ArrayBuffer
+async function streamResponseToCache(url, response, label, controller, onProgress) {
+  const contentType = response.headers.get('content-type') || '';
+  const length = Number(response.headers.get('content-length'));
+  const encoding = response.headers.get('content-encoding');
+  const expectedLength = (!encoding || encoding === 'identity') &&
+    length > 0 && Number.isInteger(length) ? length : 0;
+  const reader = response.body.getReader();
+  let received = 0;
+  let streamError = null;
+
+  const passThrough = new ReadableStream({
+    async pull(streamController) {
+      try {
+        const { done, value } = await withTimeout(reader.read(), label, timeoutConfig.stallMs);
+        if (done) {
+          streamController.close();
+          reader.releaseLock();
+          return;
+        }
+        if (value?.byteLength) {
+          received += value.byteLength;
+          onProgress?.(received, Math.max(expectedLength, received));
+          streamController.enqueue(value);
+        }
+      } catch (error) {
+        streamError = error;
+        controller.abort();
+        reader.cancel().catch(() => {});
+        try { reader.releaseLock(); } catch {}
+        streamController.error(error);
+      }
+    },
+    cancel() {
+      controller.abort();
+      reader.cancel().catch(() => {});
+      try { reader.releaseLock(); } catch {}
+    },
+  });
+
+  const wrote = await writeCachedStream(url, passThrough, contentType, expectedLength);
+  if (streamError) throw streamError;
+  if (!wrote) {
+    controller.abort();
+  }
+  return null;
+}
+
 export async function fetchAsset(url, label, {
   refresh = false,
   asBlob = false,
   onProgress = null,
   storeInCache = true,
+  discardBody = false,
 } = {}) {
-  if (!refresh) {
+  if (!refresh && !discardBody) {
     const tCache = performance.now();
     const cached = await readCachedAsset(url, { asBlob });
     if (cached) {
@@ -128,11 +177,16 @@ export async function fetchAsset(url, label, {
         error.status = response.status;
         throw error;
       }
+      // 预下载模式且缓存可写时直接流式写入 Cache Storage，避免 55 MB JS 双拷贝
+      if (discardBody && storeInCache && response.body?.getReader && !isCacheWriteLimited()) {
+        return await streamResponseToCache(url, response, label, controller, onProgress);
+      }
       const contentType = response.headers.get('content-type') || '';
       const buffer = await readResponse(response, label, controller, onProgress);
       if (storeInCache) {
         await writeCachedAsset(url, buffer, contentType);
       }
+      if (discardBody) return null;
       return asBlob ? new Blob([buffer], { type: contentType }) : buffer;
     } catch (error) {
       controller.abort();
@@ -409,7 +463,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
           return false;
         }
         textureIndex++;
-        if (performance.now() - start >= 4) return false;
+        if (performance.now() - start >= 12) return false;
       }
     }
     if (!compiled) {

@@ -342,8 +342,14 @@ button:disabled { cursor: wait; opacity: .62; }
   font: 400 .84rem/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: #e6d6c2d6;
 }
-.download-gate-progress {
+.download-gate-progress-row {
   width: 100%;
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+}
+.download-gate-progress {
+  flex: 1;
   height: 8px;
   border-radius: 999px;
   background: #ffffff1a;
@@ -355,6 +361,13 @@ button:disabled { cursor: wait; opacity: .62; }
   border-radius: inherit;
   background: linear-gradient(90deg, #d7b28a, #fff0d6);
   transition: width .12s linear;
+}
+.download-gate-percent {
+  min-width: 3.2ch;
+  text-align: right;
+  font: 400 .8rem/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #e6d6c2d6;
 }
 .download-gate-detail, .download-gate-note {
   margin: 0;

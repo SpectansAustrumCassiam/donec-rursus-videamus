@@ -4,7 +4,7 @@ import { rng } from './golden-temple/core/rng.js';
 import { buildWater, pondUniforms } from './golden-temple/world/pond-water.js';
 import { planLotus, buildLotus } from './golden-temple/world/pond-lotus.js';
 import { sdPoly } from './golden-temple/world/pond-util.js';
-import { GARDEN_EXIT_Z } from './garden-exit.js';
+import { GARDEN_EXIT_X, GARDEN_EXIT_Z } from './garden-exit.js';
 
 // Scene adapter for Leon Lin's MIT Golden Temple pond. Its original lotus
 // geometry, bead materials, layout rules, water shading and mirror camera
@@ -85,16 +85,20 @@ function makeSite(pond, flow) {
   return site;
 }
 
-export function createGardenWater(scene, { pond, renderer, reducedMotion = false, flow = 0, handheld = false }) {
+export function createGardenWater(scene, { pond, renderer, reducedMotion = false, flow = 0 }) {
   const site = makeSite(pond, flow);
   const ctx = getContext(scene, renderer);
-  // The enclosure wall separates the two water surfaces. Narrow the overlap
-  // around the arch so both mirrors rarely render in the same frame.
+  // Restore original reflection resolution & MSAA (2x). Keep the full ±5m
+  // overlap near the moon gate arch so passing/orbiting never flashes, while
+  // skipping the hidden mirror behind the solid enclosure wall away from the arch.
   ctx.reflection = {
     scale: flow ? .50 : .58,
-    maxSide: handheld ? (flow ? 768 : 896) : (flow ? 1024 : 1344),
-    samples: handheld ? 0 : 2,
-    canSee: (eye) => flow ? eye.z < GARDEN_EXIT_Z + 1.5 : eye.z > GARDEN_EXIT_Z - 1.5,
+    maxSide: flow ? 1024 : 1344,
+    samples: 2,
+    canSee: (eye) => {
+      const margin = Math.abs(eye.x - GARDEN_EXIT_X) < 12 ? 5 : 0.5;
+      return flow ? eye.z < GARDEN_EXIT_Z + margin : eye.z > GARDEN_EXIT_Z - margin;
+    },
   };
   site.mapTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const U = Object.assign(pondUniforms(site), {

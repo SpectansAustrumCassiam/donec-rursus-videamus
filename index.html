@@ -18,8 +18,11 @@
         <h1 class="download-gate-title" lang="la">Donec rursus videamus</h1>
         <p class="download-gate-notice">资源下载完成后进入游戏，游戏结束后会自动清除本次下载的资源</p>
         <p id="download-status" class="download-gate-status" role="status"></p>
-        <div id="download-progress-wrap" class="download-gate-progress" hidden>
-          <div id="download-progress-bar" class="download-gate-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+        <div id="download-progress-wrap" class="download-gate-progress-row" hidden>
+          <div class="download-gate-progress">
+            <div id="download-progress-bar" class="download-gate-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+          </div>
+          <span id="download-progress-percent" class="download-gate-percent" aria-live="polite">0%</span>
         </div>
         <p id="download-detail" class="download-gate-detail"></p>
         <p id="download-note" class="download-gate-note" hidden></p>

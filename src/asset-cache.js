@@ -182,6 +182,28 @@ export async function readCachedAsset(url, { asBlob = false } = {}) {
   }
 }
 
+// 流式直写磁盘专用缓存：预下载阶段直接将 ReadableStream 交给 cache.put，避免在 JS 侧分配 55 MB 大缓冲与双拷贝
+export async function writeCachedStream(url, stream, contentType = '', contentLength = 0) {
+  if (cacheWriteLimited || !isCacheReadAvailable() || !stream) return false;
+  const key = canonicalAssetUrl(url);
+  const cache = await openDedicatedCache();
+  if (!cache) return false;
+  try {
+    const headers = new Headers();
+    if (contentType) headers.set('content-type', contentType);
+    if (contentLength > 0 && Number.isFinite(contentLength)) {
+      headers.set('content-length', String(Math.round(contentLength)));
+    }
+    await cache.put(key, new Response(stream, { status: 200, headers }));
+    return true;
+  } catch (error) {
+    console.warn('写入专用资源缓存受限，停止继续写入（已写入项仍可读取）', error);
+    cacheWriteLimited = true;
+    lastWriteError = error;
+    return false;
+  }
+}
+
 // 写入磁盘专用缓存；遇 QuotaExceededError 或写失败时标记写受限，绝不将整套游戏资产常驻 JS 内存
 export async function writeCachedAsset(url, data, contentType = '') {
   if (cacheWriteLimited || !isCacheReadAvailable()) return false;
@@ -195,7 +217,8 @@ export async function writeCachedAsset(url, data, contentType = '') {
     const headers = new Headers();
     if (contentType) headers.set('content-type', contentType);
     headers.set('content-length', String(bytes.byteLength));
-    await cache.put(key, new Response(bytes.slice(0), { status: 200, headers }));
+    // new Response(ArrayBuffer) 不会 detach 调用方持有的 bytes，无需 bytes.slice(0) 二次拷贝
+    await cache.put(key, new Response(bytes, { status: 200, headers }));
     return true;
   } catch (error) {
     console.warn('写入专用资源缓存受限，停止继续写入（已写入项仍可读取）', error);

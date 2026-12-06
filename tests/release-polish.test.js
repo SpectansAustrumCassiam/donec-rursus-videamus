@@ -6,6 +6,8 @@ import { createResolutionBudget } from '../src/render/resolution.js';
 import { createRenderGate, prepareModels } from '../src/art/source-gltf.js';
 import { ActManager } from '../src/act-manager.js';
 import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
+import { runDownloadGate } from '../src/download-gate.js';
+import { clearGameAssetCache, resetCacheWriteLimit } from '../src/asset-cache.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SPOILER_WORDS = ['龙椅', '狐狸', '程野', '银鱼', '土豆', '老屋', '园林', '空水', '工具箱', '雪景', '江岸', '暴雨'];
@@ -92,7 +94,7 @@ test('prepareModels and createRenderGate show only spoiler-free "加载中…" /
   }
 });
 
-test('source files keep spoiler-free waiting text and preserve download gate required notices', async () => {
+test('download gate shows exact "加载中…" with separate progress bar percentage and LPT largest-first order', async () => {
   const indexHtml = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
   assert.ok(indexHtml.includes('下载游戏资源'), 'index.html must keep pre-game download button');
   assert.ok(
@@ -100,10 +102,91 @@ test('source files keep spoiler-free waiting text and preserve download gate req
     'index.html must keep exact auto-cleanup notice',
   );
   assert.ok(indexHtml.includes('按场景加载继续玩'), 'index.html must keep on-demand fallback button');
+  assert.ok(indexHtml.includes('id="download-progress-percent"'), 'percentage must be separate element on progress bar');
 
   const downloadGate = await fs.readFile(path.join(ROOT, 'src/download-gate.js'), 'utf8');
   assert.ok(!downloadGate.includes('当前：'), 'must not display current downloading item name');
-  assert.ok(!downloadGate.includes('currentLabel'), 'must not track currentLabel for player-facing progress');
+  assert.ok(!downloadGate.includes('加载中… ${'), 'must not append percentage to 加载中…');
+
+  // Behavioral check: exact "加载中…", separate percent, and LPT largest-first order
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevCaches = globalThis.caches;
+
+  try {
+    globalThis.caches = {
+      async open() {
+        return {
+          async keys() { return []; },
+          async match() { return undefined; },
+          async put() {},
+        };
+      },
+      async keys() { return []; },
+      async delete() { return true; },
+    };
+    function makeEl(id) {
+      const listeners = new Map();
+      return {
+        id, hidden: false, textContent: '', style: {},
+        setAttribute() {},
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        click() { listeners.get('click')?.(); },
+      };
+    }
+    const els = new Map([
+      'download-gate', 'download-start', 'download-retry', 'download-continue',
+      'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+      'download-status', 'download-detail', 'download-note',
+    ].map(id => [id, makeEl(id)]));
+    globalThis.document = { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null };
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    const startedOrder = [];
+    const runningStatuses = new Set();
+    const seenPercents = new Set();
+    const miniManifest = [
+      { path: 'models/small.glb', url: 'http://localhost/models/small.glb', label: '小', bytes: 1000 },
+      { path: 'models/huge.glb', url: 'http://localhost/models/huge.glb', label: '大', bytes: 50000 },
+      { path: 'models/mid.glb', url: 'http://localhost/models/mid.glb', label: '中', bytes: 10000 },
+    ];
+
+    const gatePromise = runDownloadGate({
+      manifest: miniManifest,
+      concurrency: 1,
+      onReady() {},
+      async fetcher(url, _label, opts) {
+        assert.equal(opts.discardBody, true, 'pre-download should use discardBody zero-copy path');
+        startedOrder.push(url);
+        runningStatuses.add(els.get('download-status').textContent);
+        const item = miniManifest.find(m => m.url === url);
+        opts.onProgress?.(item.bytes / 2, item.bytes);
+        runningStatuses.add(els.get('download-status').textContent);
+        seenPercents.add(els.get('download-progress-percent').textContent);
+        opts.onProgress?.(item.bytes, item.bytes);
+        seenPercents.add(els.get('download-progress-percent').textContent);
+        return null;
+      },
+    });
+    await new Promise(r => setTimeout(r, 10));
+    els.get('download-start').click();
+    await gatePromise;
+
+    assert.deepEqual(startedOrder, [
+      'http://localhost/models/huge.glb',
+      'http://localhost/models/mid.glb',
+      'http://localhost/models/small.glb',
+    ], 'must schedule downloads largest-first (LPT)');
+    assert.deepEqual([...runningStatuses], ['加载中…'], 'running status must be exact "加载中…" without percentage');
+    assert.ok(seenPercents.has('100%'), 'separate progress percent element must update independently');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.caches = prevCaches;
+  }
 
   for (const rel of ['src/acts/kongshui.js', 'src/art/garden-exit.js', 'src/art/an-ruin-throne.js', 'src/main.js']) {
     const code = await fs.readFile(path.join(ROOT, rel), 'utf8');
@@ -151,17 +234,14 @@ test('ActManager completes transition cleanly under slow frames while enforcing 
   manager.enter('a');
   manager.goTo('b');
 
-  // 1 slow frame (4.0s) fades out cleanly to opacity 1 and enters 'b'
   manager.update(0.06, true, 4.0);
   assert.equal(manager.currentId, 'b');
   assert.equal(manager.phase, 'in');
 
-  // Must remain blocked while prepareRender() is false
   manager.update(0.06, true, 4.0);
   assert.equal(manager.phase, 'in');
   assert.equal(manager.opacity, 1);
 
-  // Once ready, 1 slow frame finishes fade-in and records transition timing
   gateReady = true;
   manager.update(0.06, true, 4.0);
   assert.equal(manager.phase, 'idle');
@@ -171,16 +251,17 @@ test('ActManager completes transition cleanly under slow frames while enforcing 
   assert.ok(report.recent.some(e => e.stage === 'transition' && e.label === 'act:b'));
 });
 
-test('garden-exit boxStep cap and water reflection optimizations are wired', async () => {
+test('original reflection resolution & MSAA are preserved while lossless arch-wall culling and boxStep stay active', async () => {
+  const kongshuiWater = await fs.readFile(path.join(ROOT, 'src/art/kongshui-water.js'), 'utf8');
+  assert.ok(kongshuiWater.includes('new T.WebGLRenderTarget(1024, 1024,'), 'kongshui reflection must stay 1024x1024');
+  assert.ok(!kongshuiWater.includes('reflFrame'), 'kongshui must not skip alternating reflection frames');
+
+  const gardenWater = await fs.readFile(path.join(ROOT, 'src/art/garden-water.js'), 'utf8');
+  assert.ok(gardenWater.includes('maxSide: flow ? 1024 : 1344'), 'garden reflection maxSide must stay 1024/1344');
+  assert.ok(gardenWater.includes('samples: 2'), 'garden reflection MSAA must stay 2');
+  assert.ok(gardenWater.includes('Math.abs(eye.x - GARDEN_EXIT_X) < 12 ? 5 : 0.5'), 'garden arch preserves ±5m overlap while wall skips redundant mirror');
+
   const gardenExit = await fs.readFile(path.join(ROOT, 'src/art/garden-exit.js'), 'utf8');
   assert.ok(gardenExit.includes('const boxStep = Math.min(Math.max(frameSeconds, delta), 1.5);'));
   assert.ok(gardenExit.includes("recordTiming('sequence', 'garden-toolbox-bridge'"));
-
-  const gardenWater = await fs.readFile(path.join(ROOT, 'src/art/garden-water.js'), 'utf8');
-  assert.ok(gardenWater.includes('samples: handheld ? 0 : 2'));
-  assert.ok(gardenWater.includes('GARDEN_EXIT_Z + 1.5'));
-
-  const kongshuiWater = await fs.readFile(path.join(ROOT, 'src/art/kongshui-water.js'), 'utf8');
-  assert.ok(kongshuiWater.includes('const reflSide = handheld ? 768 : 1024;'));
-  assert.ok(kongshuiWater.includes('lastReflCamPos'));
 });
