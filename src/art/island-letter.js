@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { ensureLetterFont } from './letter-font.js';
 import { finalLetterSignature, finalLetterText } from './final-letter-text.js';
 import './island-letter.css';
 
@@ -37,6 +38,7 @@ function paperFold(points, material, layer) {
 }
 
 export function createIslandLetter(scene, { ground, player, onClose }) {
+  void ensureLetterFont();
   const root = new T.Group();
   root.name = '古式宣纸信封';
   root.position.set(.13, ground(.13, 1.8) + .012, 1.8);
@@ -189,7 +191,7 @@ export function createIslandLetter(scene, { ground, player, onClose }) {
       reader.showModal();
       writing.scrollLeft = 0;
       syncPages();
-      document.fonts.ready.then(() => { if (reader.open) syncPages(); });
+      void ensureLetterFont().then(() => document.fonts.ready).then(() => { if (reader.open) syncPages(); });
     },
   };
   return {

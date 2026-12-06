@@ -26,8 +26,11 @@ if (!script || !style || script.imports.length || script.dynamicImports.length) 
   throw new Error('The offline edition needs a complete script and stylesheet.');
 }
 
+const letterFontBytes = await readFile(new URL('public/fonts/story-guange.woff2', root));
+const offlineFontCss = `@font-face{font-family:"Story Guange";src:url("data:font/woff2;base64,${letterFontBytes.toString('base64')}") format("woff2");font-style:normal;font-weight:400;font-display:swap;}`;
+
 const offline = template
-  .replace('</head>', () => `<style>${style.source}</style>\n  </head>`)
+  .replace('</head>', () => `<style>${offlineFontCss}${style.source}</style>\n  </head>`)
   .replace('<script type="module" src="/src/main.js"></script>', () =>
     `<script>${script.code.replace(/<\/script/gi, '<\\/script')}</script>`);
 await writeFile(new URL('dist/play.html', root), offline);

@@ -1,10 +1,4 @@
-@font-face {
-  font-family: "Story Guange";
-  src: url("/fonts/story-guange.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
+/* Story Guange font is registered via FontFace from the dedicated asset cache (or inlined in offline play.html). */
 
 .story-letter-reader {
   width: calc(100vw - clamp(18px, 5vw, 70px));

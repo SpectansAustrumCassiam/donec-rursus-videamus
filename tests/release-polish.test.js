@@ -7,7 +7,8 @@ import { createRenderGate, fetchAsset, prepareModels, setModelTimeouts } from '.
 import { ActManager } from '../src/act-manager.js';
 import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
 import { runDownloadGate } from '../src/download-gate.js';
-import { clearGameAssetCache, isCacheWriteLimited, readCachedAsset, resetCacheWriteLimit } from '../src/asset-cache.js';
+import { clearGameAssetCache, isCacheWriteLimited, readCachedAsset, resetCacheWriteLimit, writeCachedAsset } from '../src/asset-cache.js';
+import { ensureLetterFont } from '../src/art/letter-font.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SPOILER_WORDS = ['龙椅', '狐狸', '程野', '银鱼', '土豆', '老屋', '园林', '空水', '工具箱', '雪景', '江岸', '暴雨'];
@@ -439,5 +440,83 @@ test('runDownloadGate downloads priority first-act assets first and fires onWarm
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
     globalThis.caches = prevCaches;
+  }
+});
+
+test('Story Guange letter font loads from dedicated cache under repo subpath with zero network fetch when offline', async () => {
+  const css = await fs.readFile(path.join(ROOT, 'src/art/island-letter.css'), 'utf8');
+  assert.ok(!css.includes('/fonts/story-guange.woff2'), 'CSS must not hardcode root-path /fonts/story-guange.woff2');
+
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevFontFace = globalThis.FontFace;
+
+  const stored = new Map();
+  const addedFaces = [];
+  let fetchCalls = 0;
+  const repoOrigin = 'http://localhost/donec-rursus-videamus/';
+
+  try {
+    globalThis.document = {
+      baseURI: repoOrigin,
+      fonts: { add(face) { addedFaces.push(face); } },
+    };
+    globalThis.location = { href: repoOrigin, protocol: 'http:' };
+    globalThis.FontFace = class FakeFontFace {
+      constructor(family, source, descriptors) {
+        this.family = family;
+        this.source = source;
+        this.descriptors = descriptors;
+        this.loaded = false;
+      }
+      async load() {
+        this.loaded = true;
+        return this;
+      }
+    };
+    globalThis.caches = {
+      async open() {
+        return {
+          async keys() { return [...stored.keys()].map(url => ({ url })); },
+          async match(key) {
+            const k = typeof key === 'string' ? key : key.url;
+            const buf = stored.get(k);
+            return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+          },
+          async put(key, response) {
+            const k = typeof key === 'string' ? key : key.url;
+            stored.set(k, new Uint8Array(await response.arrayBuffer()));
+          },
+          async delete(key) { return stored.delete(typeof key === 'string' ? key : key.url); },
+        };
+      },
+      async keys() { return []; },
+      async delete() { return true; },
+    };
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      throw new Error('offline: must not fetch when font is already cached');
+    };
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+    const sampleFont = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01]).buffer;
+    await writeCachedAsset(repoOrigin + 'fonts/story-guange.woff2', sampleFont, 'font/woff2');
+
+    const ok = await ensureLetterFont({ base: './', force: true });
+    assert.equal(ok, true);
+    assert.equal(fetchCalls, 0, 'offline ending must read Story Guange from cache without re-fetching');
+    assert.equal(addedFaces.length, 1);
+    assert.equal(addedFaces[0].family, 'Story Guange');
+    assert.equal(addedFaces[0].loaded, true);
+    assert.equal(addedFaces[0].source.byteLength, 6);
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.FontFace = prevFontFace;
   }
 });
