@@ -144,6 +144,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
   };
 
   let elapsed = 0;
+  let introElapsed = 0;
   let idleSeconds = 0;
   let gazeSeconds = 0;
   let gazeBoost = 0;
@@ -258,7 +259,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
       };
     },
     setIdleSeconds(s) { idleSeconds = s; },
-    setElapsed(s) { elapsed = s; },
+    setElapsed(s) { elapsed = introElapsed = s; },
     goNearThrone() {
       const z = throne.getStairFrontZ() + 1.10;
       player.position.set(THRONE_CENTER.x, kongshuiGround(THRONE_CENTER.x, z), z);
@@ -291,7 +292,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     look,
     interactions: throne.interactions,
     enter() {
-      elapsed = 0;
+      elapsed = introElapsed = 0;
       idleSeconds = 0;
       gazeSeconds = 0;
       gazeBoost = 0;
@@ -334,9 +335,10 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     constrain(position, previous) {
       throne.constrain(position, previous);
     },
-    update(delta, active) {
+    update(delta, active, frameSeconds = delta) {
       const step = Math.min(delta, 0.05);
       elapsed += delta;
+      introElapsed += frameSeconds;
 
       // 在台阶上慢速走（约 0.5m/s），回到水面上恢复正常步速
       if (eatSeq.phase === 'idle') {
@@ -356,8 +358,8 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
         }
       } else {
         const fadeDuration = reducedMotion ? 2.0 : INTRO_FADE_SECONDS;
-        if (elapsed < fadeDuration) {
-          hud.setBlackout(1 - T.MathUtils.smootherstep(elapsed, 0, fadeDuration), 0);
+        if (introElapsed < fadeDuration) {
+          hud.setBlackout(1 - T.MathUtils.smootherstep(introElapsed, 0, fadeDuration), 0);
         } else {
           hud.setBlackout(0, 0);
         }

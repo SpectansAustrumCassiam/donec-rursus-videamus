@@ -18,6 +18,9 @@ export class Hud {
     this.hint = document.querySelector('#hint');
     this.pause = document.querySelector('#pause');
     this.world = document.querySelector('#world');
+    this.sceneLoading = document.querySelector('#scene-loading');
+    this.sceneLoadingText = this.sceneLoading.querySelector('span');
+    this.sceneLoadingRetry = this.sceneLoading.querySelector('button');
   }
 
   reset(id) {
@@ -70,6 +73,14 @@ export class Hud {
   setEndingTitle(opacity) {
     this.endingTitle.hidden = opacity === 0;
     this.endingTitle.style.opacity = String(opacity);
+  }
+
+  setSceneLoading(message, retry = null) {
+    const text = retry ? '第二幕加载失败，点一下重试。' : message ?? '';
+    if (this.sceneLoadingText.textContent !== text) this.sceneLoadingText.textContent = text;
+    this.sceneLoading.hidden = !message;
+    this.sceneLoadingRetry.hidden = !retry;
+    this.sceneLoadingRetry.onclick = retry;
   }
 
   setNpcName(name, opacity = 1) {

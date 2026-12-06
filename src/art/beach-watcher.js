@@ -59,9 +59,11 @@ function relaxStandingArms(model) {
   model.updateMatrixWorld(true);
 }
 
-export function createWatcher() {
+export function createWatcher({ onLoaded, onError } = {}) {
   const root = new Group();
-  new GLTFLoader().load(import.meta.env.BASE_URL + 'models/程野model.glb', ({ scene }) => {
+  const loader = new GLTFLoader();
+  const url = import.meta.env.BASE_URL + 'models/程野model.glb';
+  function attachModel({ scene }) {
     // 程野（绿袍、白狐狸面具）盘腿面朝大海。
     scene.rotation.y = Math.PI;
     const bounds = new Box3().setFromObject(scene, true);
@@ -75,8 +77,36 @@ export function createWatcher() {
       node.receiveShadow = true;
     });
     root.add(scene);
-  });
-  return { root };
+    onLoaded?.();
+  }
+
+  let controller;
+  async function load(retry = false) {
+    controller?.abort();
+    const attempt = new AbortController();
+    controller = attempt;
+    const timeout = setTimeout(() => attempt.abort(), 20000);
+    try {
+      const result = await fetch(url, { signal: attempt.signal, cache: retry ? 'reload' : 'default' });
+      if (!result.ok) throw new Error(`程野模型加载失败：HTTP ${result.status}`);
+      const data = await result.arrayBuffer();
+      clearTimeout(timeout);
+      const model = await loader.parseAsync(data, loader.resourcePath);
+      if (controller === attempt) attachModel(model);
+    } catch (error) {
+      if (controller === attempt) onError(error);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  if (onError) load();
+  else loader.load(url, attachModel);
+  return {
+    root,
+    retry: () => load(true),
+    cancel() { const pending = controller; controller = undefined; pending?.abort(); },
+  };
 }
 
 // 零外部依赖的站立江岸加载器：直接加载 public/models/江岸 model.glb，并将双臂自然下垂

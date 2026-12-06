@@ -48,7 +48,13 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
         onLoaded: () => { beachDebug.npcLoaded = true; },
         onError: (err) => { beachDebug.npcError = String(err); },
       })
-    : createWatcher();
+    : createWatcher({
+        onLoaded: () => {
+          beachDebug.npcLoaded = true;
+          beachDebug.npcError = null;
+        },
+        onError: (err) => { beachDebug.npcError = String(err); },
+      });
   npc.root.name = beachDebug.npcName;
   window.__beach = beachDebug;
   npc.root.position.set(seatX, sandY, seatZ);
@@ -169,6 +175,19 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
     scene,
     look: coast.look,
     interactions,
+    prepareRender() {
+      // Don't reveal an empty shore while the seated Cheng Ye model is downloading.
+      if (isFromKongshui) return true;
+      if (beachDebug.npcLoaded) {
+        hud.setSceneLoading(null);
+        return true;
+      }
+      hud.setSceneLoading('正在加载第二幕…', beachDebug.npcError ? () => {
+        beachDebug.npcError = null;
+        npc.retry();
+      } : null);
+      return false;
+    },
     enter() {
       const x = 0, z = 3.2, yaw = -.075;
       const pitch = T.MathUtils.degToRad(15);
@@ -199,7 +218,7 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
     constrain(position, previous) {
       movement.constrain(position, previous, fox.root.rotation.y);
     },
-    update(delta, active) {
+    update(delta, active, frameSeconds = delta) {
       coast.update(delta);
       if (isFromKongshui) {
         npc.update?.({ delta, speed: 0 });
@@ -232,7 +251,8 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
           }
         }
       } else if (active) {
-        elapsed += delta;
+        // Only the black-screen sequence is measured in real time, not the fox animation.
+        elapsed += stage === 'fade' || stage === 'title' || stage === 'post-black' ? frameSeconds : delta;
         switch (stage) {
           case 'approach':
             followRoute(delta);
@@ -282,6 +302,8 @@ export function createBeach({ player, hud, goTo, fromKongshui = false, gameState
         speed: player.speed, seat, onPawContact: leavePawPrint });
     },
     dispose() {
+      npc.cancel?.();
+      hud.setSceneLoading(null);
       hud.setNpcName(null);
       hud.setDialogue(null);
       disposeScene(scene);

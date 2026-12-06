@@ -67,22 +67,26 @@ export class ActManager {
     hud.setInteraction(this.findInteraction());
   }
 
-  update(delta, playing) {
+  update(delta, playing, frameSeconds = delta) {
+    const openingAct = this.phase === 'out' ? this.next : this.currentId;
+    const openingTransition = openingAct === 'beach' || openingAct === 'kongshui';
+    // Keep opening fades at their intended duration even when rendering is slow.
+    const fadeStep = openingTransition ? frameSeconds : delta;
     if (playing && this.phase === 'out') {
-      this.opacity = Math.min(1, this.opacity + delta / FADE_SECONDS);
+      this.opacity = Math.min(1, this.opacity + fadeStep / FADE_SECONDS);
       if (this.opacity === 1) {
         this.enter(this.next, { fromAct: this.nextFromAct });
         this.phase = 'in';
       }
     } else if (playing && this.phase === 'in' && this.current.prepareRender?.() !== false) {
-      this.opacity = Math.max(0, this.opacity - delta / FADE_SECONDS);
+      this.opacity = Math.max(0, this.opacity - fadeStep / FADE_SECONDS);
       if (this.opacity === 0) this.phase = 'idle';
     }
     const active = playing && this.phase === 'idle';
     const player = this.context.player;
     player.enabled = active && this.current.canMove();
     player.update(delta, this.current.constrain);
-    this.current.update(delta, active);
+    this.current.update(delta, active, frameSeconds);
     this.context.hud.setInteraction(this.findInteraction());
     this.context.hud.render(playing && this.phase === 'idle', player.enabled, this.opacity, delta);
   }

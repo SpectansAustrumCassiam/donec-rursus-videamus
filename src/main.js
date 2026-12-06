@@ -138,7 +138,7 @@ renderer.setAnimationLoop((now) => {
   const delta = Math.min(frameTime / 1000, 0.06);
   previous = now;
   time += delta;
-  manager.update(delta, true);
+  manager.update(delta, true, frameTime / 1000);
   audio.update(manager.currentId, player.position, 1 - Number(hud.veil.style.opacity || 0));
   if (sampledAct !== manager.currentId) {
     sampledAct = manager.currentId;

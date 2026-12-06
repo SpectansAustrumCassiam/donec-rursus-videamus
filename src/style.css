@@ -281,3 +281,25 @@ button:disabled { cursor: wait; opacity: .62; }
   *, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 #menu, #pause, #hint, #aim { display: none !important; }
+
+/* Only shown while the second act waits for its original character model. */
+#scene-loading {
+  position: fixed;
+  z-index: 5;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #fff5ed;
+  text-align: center;
+  width: min(86vw, 28rem);
+}
+#scene-loading button {
+  margin: .8rem auto 0;
+  padding: .5em 1em;
+  min-height: 44px;
+  color: inherit;
+  background: #231e20;
+  border: 1px solid #ad9599;
+  border-radius: .35em;
+}
+#scene-loading button:not([hidden]) { display: block; }
