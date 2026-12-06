@@ -7,8 +7,10 @@ import { createRenderGate, fetchAsset, prepareModels, setModelTimeouts } from '.
 import { ActManager } from '../src/act-manager.js';
 import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
 import { runDownloadGate } from '../src/download-gate.js';
-import { clearGameAssetCache, isCacheWriteLimited, readCachedAsset, resetCacheWriteLimit, writeCachedAsset } from '../src/asset-cache.js';
+import { CHUNK_CACHE_NAME, clearGameAssetCache, isCacheWriteLimited, listCachedChunkKeys, readCachedAsset, resetCacheWriteLimit, writeCachedAsset } from '../src/asset-cache.js';
 import { ensureLetterFont } from '../src/art/letter-font.js';
+import { downloadAndVerifyChunk, sha256Hex } from '../src/chunked-download.js';
+import { gzipSync } from 'node:zlib';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SPOILER_WORDS = ['龙椅', '狐狸', '程野', '银鱼', '土豆', '老屋', '园林', '空水', '工具箱', '雪景', '江岸', '暴雨'];
@@ -708,6 +710,172 @@ test('fetchAsset(resumable:true) resumes valid Range 206 with strong ETag/If-Ran
       { range: 'bytes=2-', ifRange: '"strong-fox"' },
     ]);
     assert.deepEqual([...new Uint8Array(await readCachedAsset(pagesUrl))], [1, 2, 3, 4]);
+  } finally {
+    setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('content-addressed chunks persist across interruption & reopen, reject SHA-256 tamper, and reassemble bit-for-bit', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const buckets = new Map();
+  const fakeCaches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const k = typeof key === 'string' ? key : key.url;
+          const buf = store.get(k);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, response) {
+          const k = typeof key === 'string' ? key : key.url;
+          store.set(k, new Uint8Array(await response.arrayBuffer()));
+        },
+        async delete(key) {
+          const k = typeof key === 'string' ? key : key.url;
+          return store.delete(k);
+        },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+
+  function makeDom() {
+    const makeEl = (id) => {
+      const listeners = new Map();
+      return {
+        id, hidden: false, textContent: '', style: {},
+        setAttribute() {},
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        click() { listeners.get('click')?.(); },
+      };
+    };
+    const els = new Map([
+      'download-gate', 'download-start', 'download-retry', 'download-continue',
+      'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+      'download-status', 'download-detail', 'download-note',
+    ].map(id => [id, makeEl(id)]));
+    return { els, doc: { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null } };
+  }
+
+  try {
+    globalThis.caches = fakeCaches;
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+    const { els: els1, doc: doc1 } = makeDom();
+    globalThis.document = doc1;
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+    setModelTimeouts({ responseMs: 1000, stallMs: 40 });
+
+    const c1Raw = new Uint8Array(4096).fill(0x41);
+    const c2Raw = new Uint8Array(4096).fill(0x42);
+    const c3Raw = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2]);
+    const fullRaw = new Uint8Array(c1Raw.length + c2Raw.length + c3Raw.length);
+    fullRaw.set(c1Raw, 0); fullRaw.set(c2Raw, c1Raw.length); fullRaw.set(c3Raw, c1Raw.length + c2Raw.length);
+
+    const c1Gz = new Uint8Array(gzipSync(c1Raw, { level: 9 }));
+    const c2Gz = new Uint8Array(gzipSync(c2Raw, { level: 9 }));
+    const [h1, h2, h3, hFull] = await Promise.all([sha256Hex(c1Raw), sha256Hex(c2Raw), sha256Hex(c3Raw), sha256Hex(fullRaw)]);
+
+    const chunkManifest = {
+      version: 'v1-9227075',
+      files: {
+        'models/big.glb': {
+          path: 'models/big.glb',
+          bytes: fullRaw.byteLength,
+          sha256: hFull,
+          contentType: 'model/gltf-binary',
+          chunks: [
+            { key: h1.slice(0, 16), path: `assets/chunks/${h1.slice(0, 16)}.gz`, sha256: h1, rawBytes: c1Raw.byteLength, wireBytes: c1Gz.byteLength, gz: true },
+            { key: h2.slice(0, 16), path: `assets/chunks/${h2.slice(0, 16)}.gz`, sha256: h2, rawBytes: c2Raw.byteLength, wireBytes: c2Gz.byteLength, gz: true },
+            { key: h3.slice(0, 16), path: `assets/chunks/${h3.slice(0, 16)}.bin`, sha256: h3, rawBytes: c3Raw.byteLength, wireBytes: c3Raw.byteLength, gz: false },
+          ],
+        },
+      },
+    };
+    const wireByPath = new Map([
+      [`assets/chunks/${h1.slice(0, 16)}.gz`, c1Gz],
+      [`assets/chunks/${h2.slice(0, 16)}.gz`, c2Gz],
+      [`assets/chunks/${h3.slice(0, 16)}.bin`, c3Raw],
+    ]);
+
+    let tamperCalls = 0;
+    globalThis.fetch = async () => {
+      tamperCalls++;
+      const payload = tamperCalls === 1 ? new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]) : c3Raw;
+      return new Response(payload, { status: 200 });
+    };
+    await downloadAndVerifyChunk(chunkManifest.files['models/big.glb'].chunks[2], `http://localhost/assets/chunks/${h3.slice(0, 16)}.bin`);
+    assert.equal(tamperCalls, 2, 'corrupted chunk must fail SHA-256 and retry');
+
+    await clearGameAssetCache();
+    const miniManifest = [{ path: 'models/big.glb', url: 'http://localhost/models/big.glb', label: '大模型', bytes: fullRaw.byteLength }];
+
+    globalThis.fetch = async (url) => {
+      const rel = String(url).replace('http://localhost/', '').split('?')[0];
+      if (rel.includes(h2.slice(0, 16))) return new Response(null, { status: 400 });
+      return new Response(wireByPath.get(rel), { status: 200 });
+    };
+    const p1 = runDownloadGate({
+      manifest: miniManifest,
+      concurrency: 1,
+      useChunkedDownload: true,
+      chunkBase: '/',
+      chunkManifestOverride: chunkManifest,
+      onReady() {},
+    });
+    await new Promise(r => setTimeout(r, 15));
+    els1.get('download-start').click();
+    await new Promise(r => setTimeout(r, 60));
+    const persistedAfterInterrupt = await listCachedChunkKeys();
+    assert.equal(persistedAfterInterrupt.has(h1.slice(0, 16)), true, 'verified chunk 1 must persist on disk after interruption');
+
+    const { els: els2, doc: doc2 } = makeDom();
+    globalThis.document = doc2;
+    const run2Fetches = [];
+    globalThis.fetch = async (url) => {
+      const rel = String(url).replace('http://localhost/', '').split('?')[0];
+      run2Fetches.push(rel);
+      return new Response(wireByPath.get(rel), { status: 200 });
+    };
+    let entered = false;
+    const p2 = runDownloadGate({
+      manifest: miniManifest,
+      concurrency: 2,
+      useChunkedDownload: true,
+      chunkBase: '/',
+      chunkManifestOverride: chunkManifest,
+      onReady() { entered = true; },
+    });
+    await new Promise(r => setTimeout(r, 15));
+    const initialPctOnReopen = parseInt(els2.get('download-progress-percent').textContent, 10);
+    assert.ok(initialPctOnReopen > 0, `reopen must preserve verified chunk progress, got ${initialPctOnReopen}%`);
+    els2.get('download-start').click();
+    await p2;
+
+    assert.equal(entered, true);
+    assert.equal(run2Fetches.some(p => p.includes(h1.slice(0, 16))), false, 'reopen must NOT re-download verified chunk 1');
+    const assembled = await readCachedAsset('http://localhost/models/big.glb');
+    assert.equal(await sha256Hex(assembled), hFull, 'reassembled file must match original SHA-256 bit-for-bit');
+    assert.equal((await listCachedChunkKeys()).size, 0, 'temporary chunks must be freed immediately after reassembly');
+
+    buckets.set('unrelated-cache', new Map([['k', new Uint8Array([1])]]));
+    await clearGameAssetCache();
+    assert.equal(buckets.has(CHUNK_CACHE_NAME), false);
+    assert.equal(buckets.has('unrelated-cache'), true);
+    void p1;
   } finally {
     setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
     globalThis.fetch = prevFetch;

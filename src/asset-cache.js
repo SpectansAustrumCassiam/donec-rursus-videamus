@@ -1,6 +1,7 @@
 export const ASSET_CACHE_PREFIX = 'drv-game-assets-';
 export const ASSET_CACHE_VERSION = 'v1-9227075';
 export const ASSET_CACHE_NAME = `${ASSET_CACHE_PREFIX}${ASSET_CACHE_VERSION}`;
+export const CHUNK_CACHE_NAME = `${ASSET_CACHE_PREFIX}chunks-${ASSET_CACHE_VERSION}`;
 
 // Mirror mapping for the four hero original models in production builds.
 const MODEL_MIRRORS = Object.freeze({
@@ -77,6 +78,7 @@ let cacheReadUnavailable = false;
 let cacheWriteLimited = false;
 let lastWriteError = null;
 let cachePromise = null;
+let chunkCachePromise = null;
 let cleanedOldCaches = false;
 
 export function isCacheStorageSupported() {
@@ -155,11 +157,82 @@ async function openDedicatedCache() {
   return cache;
 }
 
+async function openChunkCache() {
+  if (!isCacheStorageSupported() || cacheReadUnavailable) return null;
+  if (!chunkCachePromise) {
+    chunkCachePromise = globalThis.caches.open(CHUNK_CACHE_NAME).catch((error) => {
+      console.warn('分块缓存打开失败', error);
+      cacheReadUnavailable = true;
+      cacheWriteLimited = true;
+      lastWriteError = error;
+      chunkCachePromise = null;
+      return null;
+    });
+  }
+  return await chunkCachePromise;
+}
+
+function chunkStorageUrl(chunkKey) {
+  return canonicalAssetUrl(`/__drv_chunk__/${encodeURIComponent(chunkKey)}`);
+}
+
+export async function listCachedChunkKeys() {
+  const cache = await openChunkCache();
+  if (!cache) return new Set();
+  try {
+    const reqs = await cache.keys();
+    const out = new Set();
+    for (const req of reqs) {
+      const m = /\/__drv_chunk__\/([^/?#]+)$/.exec(req.url);
+      if (m) out.add(decodeURIComponent(m[1]));
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+export async function readCachedChunk(chunkKey) {
+  const cache = await openChunkCache();
+  if (!cache) return null;
+  try {
+    const res = await cache.match(chunkStorageUrl(chunkKey));
+    if (!res || !res.ok) return null;
+    return await res.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+export async function writeCachedChunk(chunkKey, bytes) {
+  if (cacheWriteLimited || !isCacheReadAvailable()) return false;
+  const buf = bytes instanceof ArrayBuffer ? bytes : bytes?.buffer?.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  if (!(buf instanceof ArrayBuffer)) return false;
+  const cache = await openChunkCache();
+  if (!cache) return false;
+  try {
+    const headers = new Headers({ 'content-type': 'application/octet-stream', 'content-length': String(buf.byteLength) });
+    await cache.put(chunkStorageUrl(chunkKey), new Response(buf, { status: 200, headers }));
+    return true;
+  } catch (error) {
+    console.warn('写入分块缓存受限，停止继续写入（已写入项仍可读取）', error);
+    cacheWriteLimited = true;
+    lastWriteError = error;
+    return false;
+  }
+}
+
+export async function deleteCachedChunks(chunkKeys) {
+  const cache = await openChunkCache();
+  if (!cache) return;
+  await Promise.all(chunkKeys.map((k) => cache.delete(chunkStorageUrl(k)).catch(() => false)));
+}
+
 export async function cleanupObsoleteAssetCaches() {
   if (!isCacheStorageSupported()) return [];
   try {
     const keys = await globalThis.caches.keys();
-    const obsolete = keys.filter((key) => key.startsWith(ASSET_CACHE_PREFIX) && key !== ASSET_CACHE_NAME);
+    const obsolete = keys.filter((key) => key.startsWith(ASSET_CACHE_PREFIX) && key !== ASSET_CACHE_NAME && key !== CHUNK_CACHE_NAME);
     await Promise.all(obsolete.map((key) => globalThis.caches.delete(key).catch(() => false)));
     return obsolete;
   } catch {
@@ -284,6 +357,7 @@ export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
 // Clear ONLY this game's dedicated downloaded asset cache. Never touches save data (localStorage) or unrelated caches.
 export async function clearGameAssetCache() {
   cachePromise = null;
+  chunkCachePromise = null;
   cleanedOldCaches = false;
   cacheReadUnavailable = false;
   cacheWriteLimited = false;

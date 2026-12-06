@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/build-offline.mjs",
+    "build": "vite build && node scripts/build-offline.mjs && node scripts/build-chunks.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
