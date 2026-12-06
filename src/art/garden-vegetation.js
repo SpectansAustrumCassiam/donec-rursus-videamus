@@ -5,6 +5,7 @@ import { createBamboo } from './long-wind/world/bamboo.js';
 import { G } from './long-wind/core/globals.js';
 import { updateWind } from './long-wind/core/wind.js';
 import { randomSource } from './garden-geometry.js';
+import { createAsyncLoad, withTimeout } from './source-gltf.js';
 
 const specimenTrees = [
   [3.7,19.9,6.8], [14.25,19.9,6.3], [1,24.8,5.75], [17.5,23.7,7.2], [23.5,20.1,6.65],
@@ -19,11 +20,12 @@ const outerBeds = [
   [52,35,10,8],[30,42,12,5],[8,42,8,4],[-14,44,15,3.8],
 ];
 
-async function treeTextures(renderer) {
+async function treeTextures(renderer, isRetry = false) {
   const loader = new T.TextureLoader();
   const path = import.meta.env.BASE_URL + 'textures/ez-tree/';
   const files = ['oak.png','ash.png','bark-color.jpg','bark-normal.jpg','bark-roughness.jpg'];
-  const maps = await Promise.all(files.map(file => loader.loadAsync(path + file)));
+  const suffix = isRetry ? `?retry=${Date.now()}` : '';
+  const maps = await Promise.all(files.map(file => withTimeout(loader.loadAsync(path + file + suffix), `园林植被贴图(${file})`)));
   for (const [index, texture] of maps.entries()) {
     texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
     if (index <= 2) texture.colorSpace = T.SRGBColorSpace;
@@ -123,28 +125,37 @@ export function createGardenVegetation(scene, { ground, pond, obstacles, player,
   let templates = [], grove, disposed = false, clock = 0;
   const focus = new T.Vector3();
   const bambooApp = { scene, camera:player.camera, add() {}, world: { heightAt:ground } };
-  const ready = Promise.all([
-    treeTextures(renderer).then(maps => {
-      if (disposed) { maps.forEach(map => map.dispose()); return; }
-      templates = plantTrees(trees,maps,{ground,pond,obstacles,pathClearance});
-    }),
-    createBamboo(bambooApp,{
-      center:{x:34,z:-11}, clearR:-4, inner:-3, outer:12.5, pathClear:1.03,
-      path(x,z) {
-        if (x<29.1 || x>42.2 || z<-17.05 || z>-5.15) return 0;
-        return Math.abs(z+11);
-      },
-      density:5.4, height:[4.8,8.3], seed:183,
-      focus:() => focus.set(player.position.x,player.position.y + .36,player.position.z),
-    }).then(value => {
-      if (disposed) { value.dispose(); return; }
-      grove = value;
-      grove.root.name = '雨中毛竹 · Long Wind';
-      grove.setWindResponse(reducedMotion ? .27 : .70);
-      obstacles.push(...grove.colliders.map(({x,z,r}) => ({x,z,radius:r})));
-      for (const {texture} of Object.values(grove.atlases)) texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    }),
-  ]);
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const [maps, nextGrove] = await Promise.all([
+      treeTextures(renderer, isRetry),
+      createBamboo(bambooApp, {
+        center:{x:34,z:-11}, clearR:-4, inner:-3, outer:12.5, pathClear:1.03,
+        path(x,z) {
+          if (x<29.1 || x>42.2 || z<-17.05 || z>-5.15) return 0;
+          return Math.abs(z+11);
+        },
+        density:5.4, height:[4.8,8.3], seed:183,
+        focus:() => focus.set(player.position.x,player.position.y + .36,player.position.z),
+      }),
+    ]);
+    if (disposed || isCancelled()) {
+      maps.forEach(map => map.dispose());
+      nextGrove.dispose();
+      return;
+    }
+    trees.clear();
+    templates = plantTrees(trees, maps, { ground, pond, obstacles, pathClearance });
+    grove?.dispose();
+    grove = nextGrove;
+    grove.root.name = '雨中毛竹 · Long Wind';
+    grove.setWindResponse(reducedMotion ? .27 : .70);
+    obstacles.push(...grove.colliders.map(({x,z,r}) => ({x,z,radius:r})));
+    for (const {texture} of Object.values(grove.atlases)) texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    trees.updateMatrixWorld(true);
+    resolveReady();
+  }, { label: '园林植被' });
   G.uFogParams.value.set(0,.07,0,0);
   G.uRain.value = .30;
   G.uWet.value = .81;
@@ -153,7 +164,7 @@ export function createGardenVegetation(scene, { ground, pond, obstacles, player,
   G.uSunDir.value.set(.43,.41,.73).normalize();
 
   return {
-    ready,
+    ready, load,
     update(delta) {
       clock += delta * (reducedMotion ? .45 : 1);
       templates.forEach(tree => tree.update(clock));
@@ -162,6 +173,6 @@ export function createGardenVegetation(scene, { ground, pond, obstacles, player,
       updateWind(delta);
       grove?.lateUpdate();
     },
-    dispose() { disposed = true; grove?.dispose(); },
+    dispose() { disposed = true; load.cancel(); grove?.dispose(); },
   };
 }

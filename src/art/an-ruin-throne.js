@@ -600,6 +600,9 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
                 loadingThroneNotice = false;
               }
             } else {
+              if (modelsReady && throne?.getGpuError?.()) {
+                hud?.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
+              }
               loadingThroneNotice = true;
             }
           }

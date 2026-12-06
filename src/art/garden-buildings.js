@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
+import { createAsyncLoad, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
 
 const PACK = 'imperial-garden/';
 const FILES = {
@@ -28,6 +29,7 @@ function configureModel(model, packed, saturation = 1) {
   const applied = new Set();
   model.traverse(mesh => {
     if (!mesh.isMesh) return;
+    mesh.frustumCulled = false;
     mesh.castShadow = mesh.receiveShadow = true;
     for (const mat of [mesh.material].flat()) {
       if (applied.has(mat)) continue;
@@ -266,15 +268,80 @@ export function createGardenBuildings(scene, { cameraObstacles, obstacles, groun
   let time = 0, boat;
 
   const base = (import.meta.env?.BASE_URL ?? '/') + 'models/';
-  const loader = new GLTFLoader();
   const files = Object.entries(FILES);
-  const ready = Promise.allSettled(files.map(([, path]) => loader.loadAsync(
-    base + path.split('/').map(encodeURIComponent).join('/')))).then(results => {
-    if (disposed || results.some(result => result.status === 'rejected')) {
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const results = await Promise.allSettled(files.map(([key, path]) => {
+      if (path.endsWith('.gltf')) {
+        const url = base + path.split('/').map(encodeURIComponent).join('/');
+        const attemptToken = isRetry ? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` : null;
+        let stale = false;
+        let gltfResult = null;
+        const loadExternalGltf = new Promise((resolve, reject) => {
+          let settled = false;
+          const failedUrls = [];
+          const manager = new T.LoadingManager();
+          if (attemptToken) {
+            manager.setURLModifier((resourceUrl) => {
+              if (/^(?:data|blob):/i.test(resourceUrl)) return resourceUrl;
+              const sep = resourceUrl.includes('?') ? '&' : '?';
+              return `${resourceUrl}${sep}retry=${attemptToken}`;
+            });
+          }
+          manager.onError = (badUrl) => { failedUrls.push(badUrl); };
+          manager.onLoad = () => {
+            if (settled || stale) {
+              if (gltfResult?.scene) disposeScene(gltfResult.scene);
+              gltfResult = null;
+              return;
+            }
+            settled = true;
+            if (failedUrls.length) {
+              if (gltfResult?.scene) disposeScene(gltfResult.scene);
+              gltfResult = null;
+              reject(new Error(`吊灯外部资源加载失败: ${failedUrls.join(', ')}`));
+            } else if (gltfResult) {
+              resolve(gltfResult);
+            } else {
+              reject(new Error('吊灯模型未返回结果'));
+            }
+          };
+          const loader = new GLTFLoader(manager);
+          loader.load(
+            url,
+            (gltf) => {
+              if (settled || stale || disposed || isCancelled()) {
+                disposeScene(gltf.scene);
+                return;
+              }
+              gltfResult = gltf;
+            },
+            undefined,
+            (err) => {
+              if (settled || stale) return;
+              settled = true;
+              reject(err instanceof Error ? err : new Error('吊灯模型加载失败'));
+            },
+          );
+        });
+        return withTimeout(loadExternalGltf, '园林吊灯').catch((error) => {
+          stale = true;
+          if (gltfResult?.scene) disposeScene(gltfResult.scene);
+          gltfResult = null;
+          throw error;
+        });
+      }
+      const asset = key === 'maple'
+        ? { ...originalModels.potatoTree, label: '园林红枫' }
+        : { original: path, label: '园林建筑' };
+      return fetchGltf(asset, { refresh: isRetry, loader: new GLTFLoader() });
+    }));
+    if (disposed || isCancelled() || results.some(result => result.status === 'rejected')) {
       const unused = new T.Group();
       for (const result of results) if (result.status === 'fulfilled') unused.add(result.value.scene);
       disposeScene(unused);
-      if (!disposed) throw new Error('Garden model unavailable: ' + files.filter((_, i) =>
+      if (!disposed && !isCancelled()) throw new Error('Garden model unavailable: ' + files.filter((_, i) =>
         results[i].status === 'rejected').map(([, file]) => file).join(', '));
       return;
     }
@@ -334,17 +401,18 @@ export function createGardenBuildings(scene, { cameraObstacles, obstacles, groun
     makeRocks(parent, models, ground, pond, obstacles, cameraObstacles);
     boat = placeBoat(parent, models, waterY, pond, ground, obstacles);
     parent.updateMatrixWorld(true);
-    return { gate, pavilion, maple };
-  });
+    resolveReady({ gate, pavilion, maple });
+  }, { label: '园林建筑' });
 
   return {
     ready,
+    load,
     update(delta) {
       if (!boat) return;
       time += delta;
       boat.position.y = waterY - .14 + .016 * Math.sin(time * .81);
       boat.rotation.z = .011 * Math.sin(time * .71 + .18);
     },
-    dispose() { disposed = true; },
+    dispose() { disposed = true; load.cancel(); },
   };
 }

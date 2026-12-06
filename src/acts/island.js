@@ -13,7 +13,7 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud, renderer
   const world = buildIsland(scene, noise, reducedMotion);
   const doorZ = -3.4;
   const door = createDoor(scene, 0, world.ground(0, doorZ), doorZ);
-  addIslandRocks(scene, world);
+  const islandRocks = addIslandRocks(scene, world);
   const ground = createIslandWalkingSurface(scene, world);
 
   const fox = createFoxModel(ground);
@@ -28,7 +28,13 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud, renderer
       available: () => !door.opened,
       activate: () => door.open(),
     }],
-    prepareRender: createRenderGate({ hud, scene, renderer, camera: player.camera, models: [{ label: '狐狸', load: fox.load }] }),
+    prepareRender: createRenderGate({
+      hud,
+      scene,
+      renderer,
+      camera: player.camera,
+      models: [{ label: '狐狸', load: fox.load }, { label: '苔石', load: islandRocks.load }],
+    }),
     enter() {
       player.place({ actor: fox.root, ground, groundFollow: .1, x: 0, z: 6, heading: -0.08, yaw: 0, pitch: .20,
         height: .71, distance: 3.05, side: -.32, lead: .48,
@@ -56,6 +62,6 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud, renderer
       if (door.crossed(player.position, player.previous)) { goTo('beach'); return; }
       door.setHandleHint(!door.opened && door.within(player.position));
     },
-    dispose() { fox.load.cancel?.(); hud?.setSceneLoading(null); disposeScene(scene); },
+    dispose() { fox.load.cancel?.(); islandRocks.cancel?.(); hud?.setSceneLoading(null); disposeScene(scene); },
   };
 }

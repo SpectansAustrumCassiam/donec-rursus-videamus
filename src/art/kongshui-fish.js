@@ -7,9 +7,10 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { loadOriginalModel } from './source-gltf.js';
 import { THRONE_CENTER } from './kongshui-mist.js';
 
-const FISH_MODEL_URL = 'models/silver-fish.glb';
+const FISH_MODEL_FILE = 'silver-fish.glb';
 const FISH_COUNT = 10;
 
 // 确定性生成 10 条围着狐狸慢速绕游的独立椭圆轨道（半径 5–15m、高 1.5–4.0m、体长 1.0–2.5m）
@@ -140,7 +141,7 @@ export function createKongshuiFish(scene) {
     riseSpeed: 0.30,
   }));
 
-  new GLTFLoader().load(import.meta.env.BASE_URL + FISH_MODEL_URL, (gltf) => {
+  const load = loadOriginalModel({ original: FISH_MODEL_FILE, label: '银鱼' }, (gltf) => {
     loadedModel = true;
     const template = gltf.scene;
     template.updateMatrixWorld(true);
@@ -234,7 +235,8 @@ export function createKongshuiFish(scene) {
         smoothTurn: 0,
       });
     }
-  });
+    root.updateMatrixWorld(true);
+  }, new GLTFLoader());
 
   scene.add(root);
 
@@ -390,6 +392,8 @@ export function createKongshuiFish(scene) {
 
   return {
     root,
+    load,
+    cancel: load.cancel,
     isLoaded: () => loadedModel,
     count: () => swimmers.length,
     getPosition: () => swimmers[0]?.carrier.position ?? new T.Vector3(0, 2.5, -8),

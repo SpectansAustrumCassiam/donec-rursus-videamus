@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createAsyncLoad, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
 import { makeWinterMapleRoots } from './winter-maple-roots.js';
 
 const MAPLE_X = 3.25;
@@ -220,19 +221,26 @@ export function addWinterHeroMaple(scene, ground, isOnGround = (x, z) => ground(
   let leafCloud;
   let elapsed = 0;
   const assets = import.meta.env.BASE_URL;
-  const ready = Promise.all([
-    new GLTFLoader().loadAsync(assets + 'models/' + encodeURIComponent('红枫树.glb')),
-    new T.TextureLoader().loadAsync(assets + 'textures/winter/maple-atlas.webp'),
-  ]).then(([gltf, atlas]) => {
-    if (!root.parent) {
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const atlasUrl = assets + 'textures/winter/maple-atlas.webp' + (isRetry ? `?retry=${Date.now()}` : '');
+    const [gltf, atlas] = await Promise.all([
+      fetchGltf({ ...originalModels.potatoTree, label: '红枫树' }, { refresh: isRetry, loader: new GLTFLoader() }),
+      withTimeout(new T.TextureLoader().loadAsync(atlasUrl), '红枫树叶贴图'),
+    ]);
+    if (isCancelled() || !root.parent) {
       atlas.dispose();
-      return null;
+      return;
     }
     atlas.colorSpace = T.SRGBColorSpace;
     atlas.anisotropy = 4;
     let original;
     gltf.scene.traverse(object => { if (object.isMesh && !original) original = object; });
-    if (!original?.material.map) throw new Error('红枫树模型缺少原始树皮和叶片贴图');
+    if (!original?.material.map) {
+      atlas.dispose();
+      throw new Error('红枫树模型缺少原始树皮和叶片贴图');
+    }
     const geometry = original.geometry;
     const { wood, leaves } = splitByBakedAlbedo(geometry, imagePixels(original.material.map));
     bendTree(geometry);
@@ -243,21 +251,24 @@ export function addWinterHeroMaple(scene, ground, isOnGround = (x, z) => ground(
     geometry.computeBoundingSphere();
     const trunk = new T.Mesh(geometry, winterBark(original.material));
     trunk.name = '红枫树.glb · 原树干';
+    trunk.frustumCulled = false;
     trunk.castShadow = true;
     trunk.receiveShadow = true;
     original.material.metalnessMap?.dispose();
     original.material.dispose();
     leafCloud = foliage.leafCloud;
+    leafCloud.frustumCulled = false;
     const roots = makeWinterMapleRoots(origin, ground, isOnGround, winterBark());
+    root.clear();
     root.add(trunk, leafCloud, ...roots);
+    root.updateMatrixWorld(true);
+    crown.length = 0;
     crown.push(...foliage.samples.map(point => point.add(origin)));
-    return root;
-  }).catch(error => {
-    console.error('悬崖红枫加载失败', error);
-    return null;
-  });
+    resolveReady(root);
+  }, { label: '红枫树' });
   return {
-    root, origin, obstacles, crown, ready,
+    root, origin, obstacles, crown, ready, load,
+    cancel: load.cancel,
     update(delta) {
       if (!leafCloud) return;
       elapsed += delta;

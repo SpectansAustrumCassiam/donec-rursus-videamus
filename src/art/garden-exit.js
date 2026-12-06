@@ -7,7 +7,7 @@ import { GardenBatch, grainMaterial, ink, mixInk, randomSource } from './garden-
 import { createKongshuiMist } from './kongshui-mist.js';
 import { createKongshuiThrone } from './kongshui-throne.js';
 import { createBranchPortal, returnToKongshui } from './cup-branch-end.js';
-import { prepareModels } from './source-gltf.js';
+import { createAsyncLoad, fetchGltf, prepareModels } from './source-gltf.js';
 
 export const GARDEN_EXIT_X = 9;
 export const GARDEN_EXIT_Z = -50;
@@ -341,26 +341,27 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
     },
   });
 
-  const loader = new GLTFLoader();
-  const models = (import.meta.env?.BASE_URL ?? '/') + 'models/';
-  async function load(filename) { return (await loader.loadAsync(models + encodeURIComponent(filename))).scene; }
   function shaded(model) {
     model.traverse(o => {
       if (!o.isMesh) return;
+      o.frustumCulled = false;
       o.castShadow = o.receiveShadow = true;
       for (const mapped of [o.material].flat()) mapped.flatShading = false;
     });
   }
-  const ready = Promise.allSettled([
-    load('chinese moon gate 3d model.glb'),
-    loader.loadAsync(models + encodeURIComponent('工具箱.glb')),
-    load('rock_moss_set_02.glb'),
-  ]).then(results => {
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const loadState = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const results = await Promise.allSettled([
+      fetchGltf({ original: 'chinese moon gate 3d model.glb', label: '园外拱门' }, { refresh: isRetry, loader: new GLTFLoader() }),
+      fetchGltf({ original: '工具箱.glb', label: '工具箱' }, { refresh: isRetry, loader: new GLTFLoader() }),
+      fetchGltf({ original: 'rock_moss_set_02.glb', label: '河岸礁石' }, { refresh: isRetry, loader: new GLTFLoader() }),
+    ]);
     const failed = results.find(r => r.status === 'rejected');
-    const loaded = results.filter(r => r.status === 'fulfilled').map(r => r.value.scene ?? r.value);
-    if (disposed || failed) {
+    const loaded = results.filter(r => r.status === 'fulfilled').map(r => r.value.scene);
+    if (disposed || isCancelled() || failed) {
       for (const object of loaded) disposeScene(object);
-      if (failed && !disposed) throw failed.reason;
+      if (failed && !disposed && !isCancelled()) throw failed.reason;
       return;
     }
     const [gate, box, stones] = loaded;
@@ -408,7 +409,8 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       shaded(holder);
       scene.add(holder);
     }
-  });
+    resolveReady();
+  }, { label: '园林出口' });
 
   const openBox = {
     label:'打开',
@@ -471,6 +473,14 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
 
   return {
     ready,
+    load: loadState,
+    throneLoads: throne?.loads ?? [],
+    throneGpuTask: throne ? {
+      label: '龙椅',
+      prepare: () => throne.prepareGpu(renderer),
+      getError: () => throne.getGpuError(),
+      retry: () => throne.retryGpu(),
+    } : null,
     ground,
     interactions:[openBox, ...(throne?.interactions ?? []), ...(returnTarget ? [returnTarget] : []),
       ...(portal ? [portal.interaction] : [])],
@@ -485,12 +495,15 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       river.update(delta);
       mist.update(delta);
       if (throne) {
-        const throneGpuReady = throne.prepareGpu(renderer);
         if (active && !boxPhase && !meal) {
+          const throneGpuReady = throne.prepareGpu(renderer);
           const distToThrone = Math.hypot(player.position.x - THRONE.x, player.position.z - THRONE.z);
           if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
             const modelsReady = prepareModels(hud, throne.loads);
-            if (modelsReady) hud.setSceneLoading('正在准备龙椅画面…', null);
+            if (modelsReady) {
+              if (throne.getGpuError?.()) hud.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
+              else hud.setSceneLoading('正在准备龙椅画面…', null);
+            }
             showingThroneLoading = true;
           } else if (showingThroneLoading) {
             hud.setSceneLoading(null);
@@ -518,6 +531,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
     },
     dispose() {
       disposed = true;
+      loadState.cancel();
       if (showingThroneLoading) hud.setSceneLoading(null);
       portal?.dispose();
       throne?.dispose();

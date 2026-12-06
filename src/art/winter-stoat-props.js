@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createAsyncLoad, fetchGltf } from './source-gltf.js';
 
 const dropHeight = 10;
 const gravity = 9.81;
@@ -146,29 +147,30 @@ export function createWinterStoatProps(scene, {
     throw new Error('雪貂机关前方没有七处可用的钢蛋落点。');
   }
 
-  const loader = new GLTFLoader();
-  const modelBase = new URL((import.meta.env?.BASE_URL ?? '/') + 'models/', location.href);
-  const load = async name => {
-    try {
-      return (await loader.loadAsync(new URL(encodeURIComponent(name), modelBase).href)).scene;
-    } catch (error) {
-      throw new Error(`雪貂机关无法加载 ${name}`, { cause: error });
-    }
-  };
-  const ready = Promise.allSettled([load('绿色按钮.glb'), load('钢蛋.glb')]).then(([green, steel]) => {
-    buttonModel = green.value;
-    eggModel = steel.value;
-    if (disposed || !buttonModel || !eggModel) {
-      if (buttonModel) releaseModel(buttonModel);
-      if (eggModel) releaseModel(eggModel);
-      buttonModel = eggModel = null;
-      if (!disposed) throw new AggregateError([green.reason, steel.reason].filter(Boolean), '雪貂机关道具加载失败');
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+  const loadState = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const [green, steel] = await Promise.allSettled([
+      fetchGltf({ original: '绿色按钮.glb', label: '绿色按钮' }, { refresh: isRetry, loader: new GLTFLoader() }),
+      fetchGltf({ original: '钢蛋.glb', label: '钢蛋' }, { refresh: isRetry, loader: new GLTFLoader() }),
+    ]);
+    const nextButton = green.status === 'fulfilled' ? green.value.scene : null;
+    const nextEgg = steel.status === 'fulfilled' ? steel.value.scene : null;
+    if (disposed || isCancelled() || !nextButton || !nextEgg) {
+      if (nextButton) releaseModel(nextButton);
+      if (nextEgg) releaseModel(nextEgg);
+      if (!disposed && !isCancelled()) {
+        throw new AggregateError([green.reason, steel.reason].filter(Boolean), '雪貂机关道具加载失败');
+      }
       return;
     }
+    buttonModel = nextButton;
+    eggModel = nextEgg;
     const reflection = steelEnvironment();
-    buttonModel.traverse(object => { if (object.isMesh) object.receiveShadow = true; });
+    buttonModel.traverse(object => { if (object.isMesh) { object.frustumCulled = false; object.receiveShadow = true; } });
     eggModel.traverse(object => {
       if (!object.isMesh) return;
+      object.frustumCulled = false;
       object.castShadow = object.receiveShadow = true;
       object.material.envMap = reflection;
     });
@@ -182,14 +184,18 @@ export function createWinterStoatProps(scene, {
     button.position.set(back.x, buttonRest, back.z);
     contact.copy(button.position);
     contact.y += size.max.y;
+    drops.length = 0;
     locateDrops();
+    button.clear();
     button.add(buttonModel);
-    scene.add(button);
+    button.updateMatrixWorld(true);
+    if (!button.parent) scene.add(button);
     loaded = true;
-  });
+    resolveReady();
+  }, { label: '雪貂机关' });
 
   return {
-    ready, button, contact, drops,
+    ready, load: loadState, button, contact, drops,
     setDepression(depth) { button.position.y = buttonRest - T.MathUtils.clamp(depth, 0, .01); },
     drop(index) {
       const point = drops[index];
@@ -225,6 +231,7 @@ export function createWinterStoatProps(scene, {
     },
     dispose() {
       disposed = true;
+      loadState.cancel();
       button.removeFromParent();
       eggs.forEach(fall => fall.egg.removeFromParent());
       if (buttonModel) releaseModel(buttonModel);

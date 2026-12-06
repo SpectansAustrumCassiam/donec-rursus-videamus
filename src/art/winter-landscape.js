@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { loadTrackedTexture } from './source-gltf.js';
 import { createWinterClouds } from '../render/winter-clouds.js';
 import { createWinterShafts } from '../render/winter-shafts.js';
 
@@ -274,16 +275,23 @@ export function buildWinterLandscape(scene, reducedMotion, mapleOrigin) {
   scene.add(sun, sun.target, bounce, new T.HemisphereLight('#d5e6fa', '#9eabc2', .95));
   const time = { value: 0 };
   const cover = { value: .88 };
-  const textures = new T.TextureLoader();
-  const loadSnow = file => {
-    const texture = textures.load(import.meta.env.BASE_URL + 'textures/winter/' + file);
-    texture.wrapS = texture.wrapT = T.RepeatWrapping;
-    texture.anisotropy = 4;
-    return texture;
-  };
-  const albedo = loadSnow('snow02-diff.jpg');
-  albedo.colorSpace = T.SRGBColorSpace;
-  const normal = loadSnow('snow02-normal.jpg');
+  const loadSnow = (file, color) => loadTrackedTexture(
+    import.meta.env.BASE_URL + 'textures/winter/' + file,
+    '雪地贴图',
+    (texture) => {
+      texture.wrapS = texture.wrapT = T.RepeatWrapping;
+      texture.anisotropy = 4;
+      if (color) texture.colorSpace = T.SRGBColorSpace;
+    },
+  );
+  const albedoEntry = loadSnow('snow02-diff.jpg', true);
+  const normalEntry = loadSnow('snow02-normal.jpg', false);
+  const albedo = albedoEntry.texture;
+  const normal = normalEntry.texture;
+  const loads = [
+    { label: '雪地贴图', load: albedoEntry.load },
+    { label: '雪地贴图', load: normalEntry.load },
+  ];
   const { field, barriers, statuePerch } = makeField(scene, { time, cover, albedo, normal });
   makeSky(scene, sunDirection);
   const clouds = createWinterClouds(cloudLevel, sunDirection, time);
@@ -291,7 +299,7 @@ export function buildWinterLandscape(scene, reducedMotion, mapleOrigin) {
     strength: 1.50, focus: mapleOrigin.clone().add(new T.Vector3(0, 3.35, 0)),
   });
   return {
-    field, barriers, statuePerch,
+    field, barriers, statuePerch, loads,
     look: {
       sun: sunDirection, clouds, shafts, rays: .043, rayColor: '#fff0de', exposure: .91, sat: .89,
       fogBase: '#bfcedf', fogWarm: '#ebe2d4', fogDensity: 3.8 / mix(4200, 13700, highSun) * .84,
@@ -308,6 +316,6 @@ export function buildWinterLandscape(scene, reducedMotion, mapleOrigin) {
       sun.target.position.set(Math.round(position.x * 2) / 2, 0, Math.round(position.z * 2) / 2);
       sun.position.copy(sun.target.position).addScaledVector(sunDirection, 46);
     },
-    dispose() { albedo.dispose(); clouds.dispose(); shafts.dispose(); },
+    dispose() { for (const { load } of loads) load.cancel?.(); albedo.dispose(); normal.dispose(); clouds.dispose(); shafts.dispose(); },
   };
 }

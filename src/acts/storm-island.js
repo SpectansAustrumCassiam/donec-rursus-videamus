@@ -40,7 +40,7 @@ function createStormWorld({renderer, noise, reducedMotion, camera}) {
   const sceneNoise = noise.clone();
   sceneNoise.needsUpdate = true;
   const world = buildIsland(scene, sceneNoise, reducedMotion);
-  addIslandRocks(scene, world);
+  const islandRocks = addIslandRocks(scene, world);
   const ground = createIslandWalkingSurface(scene, world);
   const underSky = scene.getObjectByName('落日余晖');
   const uniforms = {time:{value:0},lightning:{value:0},noiseMap:{value:sceneNoise}};
@@ -84,7 +84,7 @@ function createStormWorld({renderer, noise, reducedMotion, camera}) {
   bolt.visible = false;
   scene.add(bolt);
   return {
-    scene,ground,world,
+    scene,ground,world,islandRocks,
     look:{...world.look, rays:0, fogBase:'#6c7886',fogWarm:'#586575',fogDensity:.014,
       layerAmt:[.13,.08,.03],sat:.81,exposure:1.13,lift:'#101419',gain:'#dfe8f3',grain:0},
     update(delta) {
@@ -99,7 +99,7 @@ function createStormWorld({renderer, noise, reducedMotion, camera}) {
       bolt.visible = lightning > .03;
       if (bolt.visible) bolt.material.opacity = lightning * .85;
     },
-    dispose() { disposeScene(scene); },
+    dispose() { islandRocks.cancel?.(); disposeScene(scene); },
   };
 }
 
@@ -115,7 +115,7 @@ export function createStormIsland(context) {
     scene: storm.scene,
     renderer,
     camera: player.camera,
-    models: [{ label: '狐狸', load: fox.load }],
+    models: [{ label: '狐狸', load: fox.load }, { label: '苔石', load: storm.islandRocks.load }],
   });
   return {
     scene:storm.scene,look:storm.look,interactions:[letter.interaction],prepareRender,

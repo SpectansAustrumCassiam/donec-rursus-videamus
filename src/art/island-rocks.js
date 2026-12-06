@@ -1,6 +1,7 @@
 import { Box3, Group, Raycaster, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
+import { loadOriginalModel } from './source-gltf.js';
 
 const placements = [
   { piece: 'rock12', x: -1.65, z: 2.45, size: 1.06, yaw: .46 },
@@ -13,7 +14,7 @@ export function addIslandRocks(scene, { ground, rocks }) {
   group.name = '岛边与门旁的苔石';
   scene.add(group);
 
-  new GLTFLoader().load(import.meta.env.BASE_URL + 'models/rock_moss_set_02.glb', ({ scene: model }) => {
+  const load = loadOriginalModel({ original: 'rock_moss_set_02.glb', label: '苔石' }, ({ scene: model }) => {
     if (!group.parent) {
       disposeScene(model);
       return;
@@ -40,8 +41,15 @@ export function addIslandRocks(scene, { ground, rocks }) {
       const floor = Math.max(ground(placement.x, placement.z), ledge);
       const inset = (bounds.max.y - bounds.min.y) * .16;
       stone.position.set(placement.x - center.x, floor - bounds.min.y - inset, placement.z - center.z);
-      stone.castShadow = true;
-      stone.receiveShadow = true;
+      stone.traverse((node) => {
+        if (!node.isMesh) return;
+        node.frustumCulled = false;
+        node.castShadow = true;
+        node.receiveShadow = true;
+      });
     }
-  });
+    group.updateMatrixWorld(true);
+  }, new GLTFLoader());
+
+  return { group, load, cancel: load.cancel };
 }

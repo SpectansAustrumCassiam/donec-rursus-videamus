@@ -1,3 +1,4 @@
+import { Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 export const originalModels = Object.freeze({
@@ -16,6 +17,16 @@ const timeoutConfig = {
 export function setModelTimeouts({ responseMs, stallMs } = {}) {
   if (Number.isFinite(responseMs) && responseMs > 0) timeoutConfig.responseMs = responseMs;
   if (Number.isFinite(stallMs) && stallMs > 0) timeoutConfig.stallMs = stallMs;
+}
+
+export function withTimeout(promise, label = '资源', ms = timeoutConfig.responseMs) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}: 加载超时`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 async function readResponseWithStallTimeout(response, name, controller) {
@@ -98,7 +109,8 @@ async function readResponseWithStallTimeout(response, name, controller) {
 }
 
 function download(name, refresh = false) {
-  const url = import.meta.env.BASE_URL + 'models/' + encodeURIComponent(name);
+  const encoded = name.split('/').map(encodeURIComponent).join('/');
+  const url = import.meta.env.BASE_URL + 'models/' + encoded;
   if (refresh || !pending.has(name)) {
     const controller = new AbortController();
     const request = (async () => {
@@ -133,6 +145,24 @@ export function preloadModel(asset) {
   download(name).catch(() => {});
 }
 
+export async function fetchGltf(asset, { refresh = false, loader = new GLTFLoader() } = {}) {
+  const names = import.meta.env.DEV || !asset.mirror ? [asset.original] : [asset.mirror, asset.original];
+  let lastError;
+  for (const name of names) {
+    const request = download(name, refresh);
+    try {
+      const data = await request;
+      return await loader.parseAsync(data, loader.resourcePath);
+    } catch (error) {
+      console.warn(`加载${asset.label}失败（${name}）`, error);
+      lastError = error;
+    } finally {
+      if (pending.get(name) === request) pending.delete(name);
+    }
+  }
+  throw lastError ?? new Error(`加载${asset.label}失败`);
+}
+
 export function loadOriginalModel(asset, onLoad, loader = new GLTFLoader(), onError = null) {
   const state = { ready: false, error: null, retry: () => start(true), cancel };
   let generation = 0;
@@ -144,43 +174,96 @@ export function loadOriginalModel(asset, onLoad, loader = new GLTFLoader(), onEr
   async function start(retry) {
     const current = ++generation;
     state.error = null;
-    const names = import.meta.env.DEV || !asset.mirror ? [asset.original] : [asset.mirror, asset.original];
-    let lastError;
-    for (const name of names) {
-      const request = download(name, retry);
-      let model;
-      try {
-        const data = await request;
-        if (generation !== current) return;
-        model = await loader.parseAsync(data, loader.resourcePath);
-      } catch (error) {
-        if (generation !== current) return;
-        console.warn(`加载${asset.label}失败（${name}）`, error);
-        lastError = error;
-        continue;
-      } finally {
-        if (pending.get(name) === request) pending.delete(name);
-      }
+    state.ready = false;
+    try {
+      const model = await fetchGltf(asset, { refresh: retry, loader });
       if (generation !== current) return;
       state.error = null;
-      try {
-        onLoad(model);
-        state.ready = true;
-      } catch (error) {
-        console.error(`初始化${asset.label}失败（${name}）`, error);
-        state.error = error;
-        onError?.(error);
-      }
-      return;
-    }
-    if (generation === current) {
-      state.error = lastError;
-      onError?.(lastError);
+      onLoad(model);
+      state.ready = true;
+    } catch (error) {
+      if (generation !== current) return;
+      console.error(`初始化${asset.label}失败`, error);
+      state.error = error;
+      onError?.(error);
     }
   }
 
   start(false);
   return state;
+}
+
+export function createAsyncLoad(runner, { label = '资源', onError = null } = {}) {
+  const state = { ready: false, error: null, retry: () => start(true), cancel };
+  let generation = 0;
+
+  function cancel() {
+    generation++;
+  }
+
+  async function start(isRetry) {
+    const current = ++generation;
+    state.error = null;
+    state.ready = false;
+    try {
+      await runner({
+        isRetry,
+        isCancelled: () => generation !== current,
+      });
+      if (generation !== current) return;
+      state.error = null;
+      state.ready = true;
+    } catch (error) {
+      if (generation !== current) return;
+      console.warn(`加载${label}失败`, error);
+      state.error = error;
+      onError?.(error);
+    }
+  }
+
+  start(false);
+  return state;
+}
+
+export function loadTrackedTexture(url, label, configure = null) {
+  const texture = new Texture();
+  configure?.(texture);
+  const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
+    const requestUrl = isRetry ? `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}` : url;
+    const loaded = await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`${label}: 贴图加载超时`));
+      }, timeoutConfig.responseMs);
+      new TextureLoader().load(
+        requestUrl,
+        (tex) => {
+          if (settled) { tex.dispose(); return; }
+          settled = true;
+          clearTimeout(timer);
+          resolve(tex);
+        },
+        undefined,
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(`${label}: 贴图加载失败`));
+        },
+      );
+    });
+    if (isCancelled()) {
+      loaded.dispose();
+      return;
+    }
+    texture.image = loaded.image;
+    configure?.(texture);
+    texture.needsUpdate = true;
+    loaded.dispose();
+  }, { label });
+  return { texture, load };
 }
 
 export function collectSceneTextures(root) {
@@ -211,11 +294,21 @@ export function prepareModels(hud, models) {
   return !waiting.length;
 }
 
-export function createRenderGate({ hud, scene, renderer, camera, models, extraReady }) {
+export function createRenderGate({ hud, scene, renderer, camera, models, extraReady, extraGpuTasks = [] }) {
   let done = false;
   let textures = null;
   let textureIndex = 0;
   let compiled = false;
+  let gpuError = null;
+  let wasContextLost = false;
+
+  function retryGpu() {
+    gpuError = null;
+    textures = null;
+    textureIndex = 0;
+    compiled = false;
+    for (const task of extraGpuTasks) task?.retry?.();
+  }
 
   return function prepareRender() {
     if (done) return true;
@@ -224,6 +317,38 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
     if (extraReady && !extraReady()) {
       hud?.setSceneLoading('正在准备场景…', null);
       return false;
+    }
+    const contextLost = Boolean(renderer?.getContext?.()?.isContextLost?.());
+    if (contextLost) {
+      wasContextLost = true;
+      textures = null;
+      textureIndex = 0;
+      compiled = false;
+      hud?.setSceneLoading('图形上下文已中断，等待恢复…', retryGpu);
+      return false;
+    }
+    if (wasContextLost) {
+      wasContextLost = false;
+      retryGpu();
+    }
+    if (gpuError) {
+      hud?.setSceneLoading('画面准备失败。', retryGpu);
+      return false;
+    }
+    for (const task of extraGpuTasks) {
+      if (!task) continue;
+      if (task.getError?.()) {
+        hud?.setSceneLoading(`${task.label}画面准备失败。`, retryGpu);
+        return false;
+      }
+      if (!task.prepare?.()) {
+        if (task.getError?.()) {
+          hud?.setSceneLoading(`${task.label}画面准备失败。`, retryGpu);
+        } else {
+          hud?.setSceneLoading(`正在准备${task.label}画面…`, null);
+        }
+        return false;
+      }
     }
     if (!textures) {
       scene?.updateMatrixWorld(true);
@@ -235,20 +360,30 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
       while (textureIndex < textures.length) {
         try {
           renderer.initTexture(textures[textureIndex]);
-        } catch {}
+        } catch (error) {
+          console.error('画面贴图准备失败', error);
+          gpuError = error;
+          hud?.setSceneLoading('画面贴图准备失败。', retryGpu);
+          return false;
+        }
         textureIndex++;
         if (performance.now() - start >= 4) return false;
       }
     }
     if (!compiled) {
-      compiled = true;
       scene?.updateMatrixWorld(true);
       camera?.updateMatrixWorld?.(true);
       if (renderer && scene && camera) {
         try {
           renderer.compile(scene, camera);
-        } catch {}
+        } catch (error) {
+          console.error('画面着色器准备失败', error);
+          gpuError = error;
+          hud?.setSceneLoading('画面着色器准备失败。', retryGpu);
+          return false;
+        }
       }
+      compiled = true;
       // 保持黑幕多渲染 1 帧，确保 GPU 已完成首帧绘制再淡入
       return false;
     }

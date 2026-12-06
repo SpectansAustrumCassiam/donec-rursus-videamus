@@ -1,15 +1,18 @@
 import * as T from 'three';
+import { loadTrackedTexture } from './source-gltf.js';
 
 export function createGardenStoneMaterials(renderer) {
   const anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const loader = new T.TextureLoader();
   const base = import.meta.env.BASE_URL + 'textures/garden-wet/';
+  const loads = [];
   function map(file, color) {
-    const texture = loader.load(base + file, undefined, undefined, error => console.error('园林贴图加载失败', file, error));
-    texture.wrapS = texture.wrapT = T.RepeatWrapping;
-    texture.anisotropy = anisotropy;
-    if (color) texture.colorSpace = T.SRGBColorSpace;
-    return texture;
+    const entry = loadTrackedTexture(base + file, '园林贴图', (texture) => {
+      texture.wrapS = texture.wrapT = T.RepeatWrapping;
+      texture.anisotropy = anisotropy;
+      if (color) texture.colorSpace = T.SRGBColorSpace;
+    });
+    loads.push({ label: '园林贴图', load: entry.load });
+    return entry.texture;
   }
   function stone(name, resolution, tint, roughness, coat, normal) {
     const maps = ['diff', 'nor_gl', 'rough'].map((kind, index) =>
@@ -32,6 +35,10 @@ export function createGardenStoneMaterials(renderer) {
     bridge,
     small: stone('mossy_cobblestone', '2k', '#a7afa7', .52, .28, .57),
     shore: stone('seaworn_stone_tiles', '2k', '#bcc1bc', .51, .31, .56),
+    loads,
+    cancel() {
+      for (const { load } of loads) load.cancel?.();
+    },
   };
 }
 

@@ -170,6 +170,7 @@ export function createAn(context) {
       { label: '程野', load: chengYe.load },
       ...terrainLoads,
       ...ruinThrone.loads,
+      ...(easterEgg?.loads ?? []),
     ],
   });
 
@@ -288,6 +289,7 @@ export function createAn(context) {
       hud?.setSceneLoading(null);
       hud?.setNpcName(null);
       hud?.setDialogue(null);
+      easterEgg?.dispose?.();
       portal?.dispose();
       ruinThrone.dispose();
       disposeScene(scene);

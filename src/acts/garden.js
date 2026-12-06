@@ -1,5 +1,6 @@
 import { Scene } from 'three';
 import { disposeScene } from '../act-manager.js';
+import { createRenderGate } from '../art/source-gltf.js';
 import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { createGardenTerrain } from '../art/garden-terrain.js';
 import { createGardenBuildings } from '../art/garden-buildings.js';
@@ -11,7 +12,7 @@ import { createGardenStoneMaterials } from '../art/garden-wet-stone.js';
 import { createGardenExit, GARDEN_EXIT_X, GARDEN_EXIT_Z } from '../art/garden-exit.js';
 
 export function createGarden(context) {
-  const { player, renderer, reducedMotion } = context;
+  const { player, hud, renderer, reducedMotion } = context;
   const scene = new Scene();
   scene.name = '江南园林';
   const cameraObstacles = [];
@@ -41,47 +42,26 @@ export function createGarden(context) {
   fox.root.name = '狐狸';
   scene.add(fox.root);
 
-  let dressed = false;
-  let renderReady = false;
-  let textureUploads;
-  let nextTexture = 0;
-  Promise.allSettled([buildings.ready,vegetation.ready,exit.ready]).then(results => {
-    for (const result of results) if (result.status === 'rejected') console.error('园林资源加载失败',result.reason);
-    dressed = true;
+  const prepareRender = createRenderGate({
+    hud,
+    scene,
+    renderer,
+    camera: player.camera,
+    models: [
+      { label: '狐狸', load: fox.load },
+      { label: '园林建筑', load: buildings.load },
+      { label: '园林植被', load: vegetation.load },
+      { label: '园林出口', load: exit.load },
+      ...surfaces.loads,
+      ...exit.throneLoads,
+    ],
+    extraGpuTasks: exit.throneGpuTask ? [exit.throneGpuTask] : [],
   });
 
   return {
     scene,
     look: lighting.look,
-    get renderReady() { return renderReady; },
-    prepareRender() {
-      if (renderReady) return true;
-      if (!dressed || !fox.root.children.length) return false;
-      if (!textureUploads) {
-        const textures = new Set();
-        const collect = (value) => {
-          if (value?.isTexture && value.image && !value.isRenderTargetTexture) textures.add(value);
-        };
-        scene.traverse(object => {
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          for (const material of materials) {
-            if (!material) continue;
-            for (const property of Object.values(material)) collect(property);
-            for (const uniform of Object.values(material.uniforms ?? {})) collect(uniform.value);
-          }
-        });
-        textureUploads = [...textures];
-      }
-      // Split the initial GPU uploads over black-screen frames before the fade-in.
-      const frameStart = performance.now();
-      while (nextTexture < textureUploads.length) {
-        renderer.initTexture(textureUploads[nextTexture++]);
-        if (performance.now() - frameStart >= 3) return false;
-      }
-      renderReady = true;
-      textureUploads = undefined;
-      return true;
-    },
+    prepareRender,
     interactions: exit.interactions,
     enter() {
       player.place({ actor: fox.root, ground, obstacles: cameraObstacles,
@@ -89,7 +69,7 @@ export function createGarden(context) {
         height: .71, distance: 3.05, side: -.32, lead: .48,
         walkSpeed: FOX_WALK_SPEED, sprintMultiplier: 1, curvedSteering: true });
     },
-    canMove: () => dressed && fox.root.children.length > 0 && !exit.busy,
+    canMove: () => fox.load.ready && buildings.load.ready && vegetation.load.ready && exit.load.ready && !exit.busy,
     constrain(position,previous) {
       const threshold = GARDEN_EXIT_Z + .36;
       if (previous.z < threshold || (position.z < threshold &&
@@ -111,6 +91,9 @@ export function createGarden(context) {
       fox.update({ delta: Math.min(delta, .05), speed: acting?.speed ?? player.speed, eatPose: acting?.eatPose });
     },
     dispose() {
+      fox.load.cancel?.();
+      surfaces.cancel?.();
+      hud?.setSceneLoading(null);
       buildings.dispose?.();
       vegetation.dispose();
       rain.dispose();

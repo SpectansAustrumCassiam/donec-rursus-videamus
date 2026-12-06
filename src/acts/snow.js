@@ -72,8 +72,7 @@ export function createSnow(context) {
     },
   };
   const introSeconds = reducedMotion ? 2.4 : 8.7;
-  let elapsed = 0, heroLoaded = false;
-  hero.ready.then(() => { heroLoaded = true; }, () => { heroLoaded = true; });
+  let elapsed = 0;
   const wideEye = new T.Vector3(-10.4, 5.3, 13.8);
   const wideTarget = new T.Vector3(-3.5, .15, -11.5);
   const handoffEye = new T.Vector3(), handoffAim = new T.Vector3(), aim = new T.Vector3();
@@ -153,8 +152,12 @@ export function createSnow(context) {
     scene,
     renderer,
     camera: player.camera,
-    models: [{ label: '狐狸', load: fox.load }],
-    extraReady: () => heroLoaded,
+    models: [
+      { label: '狐狸', load: fox.load },
+      { label: '红枫树', load: hero.load },
+      { label: '雪貂机关', load: props.load },
+      ...world.loads,
+    ],
   });
 
   return {
@@ -181,7 +184,7 @@ export function createSnow(context) {
       hero.update(delta);
       snowfall.update(delta);
       if (elapsed < introSeconds) {
-        if (active && heroLoaded && fox.root.children.length) elapsed = Math.min(introSeconds, elapsed + delta);
+        if (active && hero.load.ready && fox.load.ready) elapsed = Math.min(introSeconds, elapsed + delta);
         cinematic();
       }
       if (active) press.prepare(delta);
@@ -193,6 +196,7 @@ export function createSnow(context) {
     },
     dispose() {
       fox.load.cancel?.();
+      hero.cancel?.();
       hud?.setSceneLoading(null);
       caption.remove();
       legend.remove();

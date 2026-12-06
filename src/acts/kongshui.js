@@ -290,13 +290,23 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
   };
 
   let showingThroneLoading = false;
-  // 仅以近处狐狸作为入场绘制门槛，远处 ~52 MB 龙椅与剩余杯子后台准备，不阻塞淡入与漫步
+  // 空水入场前必须等狐狸、银鱼、龙椅与全部剩余杯子加载并绘制就绪后再淡入/解锁
   const prepareRender = createRenderGate({
     hud,
     scene,
     renderer,
     camera: player.camera,
-    models: [{ label: '狐狸', load: fox.load }],
+    models: [
+      { label: '狐狸', load: fox.load },
+      { label: '银鱼', load: fish.load },
+      ...throne.loads,
+    ],
+    extraGpuTasks: [{
+      label: '龙椅',
+      prepare: () => throne.prepareGpu(renderer),
+      getError: () => throne.getGpuError(),
+      retry: () => throne.retryGpu(),
+    }],
   });
 
   return {
@@ -354,13 +364,16 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
       elapsed += delta;
       introElapsed += frameSeconds;
 
-      // 后台分帧上传龙椅与剩余杯子贴图；仅在靠近龙椅且尚未就绪/失败时展示状态和就地重试
-      const throneGpuReady = throne.prepareGpu(renderer);
+      // 激活后若发生上下文恢复等情况，继续维护王座 GPU 状态并在靠近时提供原地重试
       if (active && eatSeq.phase === 'idle') {
+        const throneGpuReady = throne.prepareGpu(renderer);
         const distToThrone = Math.hypot(player.position.x - THRONE_CENTER.x, player.position.z - THRONE_CENTER.z);
         if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
           const modelsReady = prepareModels(hud, throne.loads);
-          if (modelsReady) hud.setSceneLoading('正在准备龙椅画面…', null);
+          if (modelsReady) {
+            if (throne.getGpuError?.()) hud.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
+            else hud.setSceneLoading('正在准备龙椅画面…', null);
+          }
           showingThroneLoading = true;
         } else if (showingThroneLoading) {
           hud.setSceneLoading(null);
@@ -502,6 +515,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     dispose() {
       if (window.__kongshui === debugApi) delete window.__kongshui;
       fox.load.cancel?.();
+      fish.cancel?.();
       throne.dispose();
       hud.setSceneLoading(null);
       hud.setBlackout(0, 0);

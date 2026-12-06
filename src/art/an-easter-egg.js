@@ -8,6 +8,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createDoor } from './door.js';
+import { loadOriginalModel } from './source-gltf.js';
 
 const BUTTON_POS = { x: -1.6, z: 2.2 };
 const EGG_LAND_POS = { x: -0.6, z: -3.2 };
@@ -17,8 +18,6 @@ const BUTTON_SCALE = 12.0; // 原始宽 0.05m -> 放大至 0.60m 清晰可按的
 const EGG_APPROACH_DIST = 4.2;
 
 export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false }) {
-  const loader = new GLTFLoader();
-  const baseUrl = import.meta.env.BASE_URL;
 
   const buttonGroup = new T.Group();
   buttonGroup.name = '彩蛋绿色按钮';
@@ -78,25 +77,29 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
     };
   });
 
-  // 加载绿色按钮与钢蛋模型
+  // 加载绿色按钮与钢蛋模型（接入统一超时、错误状态与就地重试，并在各自揭示前确保就绪）
   let buttonModel = null;
-  loader.load(baseUrl + 'models/绿色按钮.glb', (gltf) => {
+  const buttonLoad = loadOriginalModel({ original: '绿色按钮.glb', label: '绿色按钮' }, (gltf) => {
     const m = gltf.scene;
     m.traverse((n) => {
       if (!n.isMesh) return;
+      n.frustumCulled = false;
       n.castShadow = true;
       n.receiveShadow = true;
       if (n.material) n.material = n.material.clone();
     });
     m.scale.setScalar(BUTTON_SCALE);
+    m.updateMatrixWorld(true);
     buttonModel = m;
     buttonGroup.add(m);
-  });
+    buttonGroup.updateMatrixWorld(true);
+  }, new GLTFLoader());
 
-  loader.load(baseUrl + 'models/钢蛋.glb', (gltf) => {
+  const eggLoad = loadOriginalModel({ original: '钢蛋.glb', label: '钢蛋' }, (gltf) => {
     const m = gltf.scene;
     m.traverse((n) => {
       if (!n.isMesh) return;
+      n.frustumCulled = false;
       n.castShadow = true;
       n.receiveShadow = true;
       if (n.material) {
@@ -105,8 +108,15 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
       }
     });
     m.scale.setScalar(EGG_SCALE);
+    m.updateMatrixWorld(true);
     eggGroup.add(m);
-  });
+    eggGroup.updateMatrixWorld(true);
+  }, new GLTFLoader());
+
+  const loads = [
+    { label: '绿色按钮', load: buttonLoad },
+    { label: '钢蛋', load: eggLoad },
+  ];
 
   // 状态机：
   // hidden -> ready (显示绿按钮) -> pressing (按下按钮动画) -> falling (钢蛋坠落)
@@ -126,7 +136,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
   }
 
   function pressButton() {
-    if (phase !== 'ready') return;
+    if (phase !== 'ready' || !buttonLoad.ready || !eggLoad.ready) return;
     phase = 'pressing';
     timer = 0;
     fallVel = 0;
@@ -145,7 +155,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
       anchor: buttonGroup.position,
       focus: buttonGroup.position.clone().add(new T.Vector3(0, 0.25, 0)),
       blockers: [],
-      available: () => phase === 'ready' && buttonGroup.visible,
+      available: () => phase === 'ready' && buttonGroup.visible && buttonLoad.ready && eggLoad.ready,
       activate: pressButton,
     },
     {
@@ -291,11 +301,16 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
 
   return {
     interactions,
+    loads,
     update,
     constrain,
     enableEgg,
     pressButton,
     getPhase: () => phase,
     isPressing: () => phase === 'pressing',
+    dispose() {
+      buttonLoad.cancel?.();
+      eggLoad.cancel?.();
+    },
   };
 }

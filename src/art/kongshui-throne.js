@@ -241,14 +241,35 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
   let gpuReady = false;
   let gpuTextures = null;
   let gpuTextureIndex = 0;
+  let gpuError = null;
+  let wasContextLost = false;
 
   function isModelsReady() {
     return loads.every(({ load }) => load.ready);
   }
 
+  function retryGpu() {
+    gpuError = null;
+    gpuReady = false;
+    gpuTextures = null;
+    gpuTextureIndex = 0;
+  }
+
   function prepareGpu(renderer) {
     if (gpuReady) return true;
     if (!isModelsReady()) return false;
+    if (renderer?.getContext?.()?.isContextLost?.()) {
+      wasContextLost = true;
+      gpuTextures = null;
+      gpuTextureIndex = 0;
+      gpuError = new Error('图形上下文已中断');
+      return false;
+    }
+    if (wasContextLost) {
+      wasContextLost = false;
+      retryGpu();
+    }
+    if (gpuError) return false;
     if (!gpuTextures) {
       root.updateMatrixWorld(true);
       gpuTextures = renderer ? collectSceneTextures(root) : [];
@@ -258,7 +279,11 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
       while (gpuTextureIndex < gpuTextures.length) {
         try {
           renderer.initTexture(gpuTextures[gpuTextureIndex]);
-        } catch {}
+        } catch (error) {
+          console.error('龙椅贴图准备失败', error);
+          gpuError = error;
+          return false;
+        }
         gpuTextureIndex++;
         if (performance.now() - start >= 4) return false;
       }
@@ -394,6 +419,8 @@ export function createKongshuiThrone(scene, { player, isBusy, onStartEat, eatenC
     isLoaded: () => throneLoaded,
     isReady: isModelsReady,
     prepareGpu,
+    getGpuError: () => gpuError,
+    retryGpu,
     loads,
     getEaten: () => [...eatenCups],
     dispose() {
