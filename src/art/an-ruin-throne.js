@@ -488,8 +488,8 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     if (phase === 'throne_ready' && !anyMoving) potatoesSettled = true;
   }
 
-  function stepMeal(dt) {
-    meal.time += dt;
+  function stepMeal(dt, realStep = dt) {
+    meal.time += meal.phase === 'eat' ? realStep : dt;
     let speed = 0, eatPose = null;
     const { entry } = meal;
     if (meal.phase === 'walk') {
@@ -571,7 +571,8 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     }
   }
 
-  function update(dt, active) {
+  function update(dt, active, frameSeconds = dt) {
+    const realStep = Math.min(Math.max(frameSeconds, dt), 0.5);
     if (mist.group.visible) mist.update(dt);
 
     // 仅在需要龙椅的分支且玩家接近旧屋时预取 ~55 MB 龙椅；回岛门分支绝不请求
@@ -668,7 +669,7 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     } else if (phase === 'throne_ready') {
       timer += dt;
       updatePotatoes(dt, timer - 0.20);
-      if (active && meal) return stepMeal(dt);
+      if (active && meal) return stepMeal(dt, realStep);
     }
 
     return null;

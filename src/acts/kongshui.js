@@ -361,8 +361,12 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
     },
     update(delta, active, frameSeconds = delta) {
       const step = Math.min(delta, 0.05);
+      // 剧情等待/吃杯/淡黑使用有界真实帧间隔（上限 0.5s），避免低帧下被 delta<=0.06 拖成假死；
+      // 狐狸骨骼动画仍使用 step<=0.05 保持稳定。
+      const realStep = Math.min(Math.max(frameSeconds, delta), 0.5);
+      const walkStep = Math.min(Math.max(frameSeconds, delta), 0.25);
       elapsed += delta;
-      introElapsed += frameSeconds;
+      introElapsed += realStep;
 
       // 激活后若发生上下文恢复等情况，继续维护王座 GPU 状态并在靠近时提供原地重试
       if (active && eatSeq.phase === 'idle') {
@@ -393,7 +397,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
 
       // 1. 开场 4 秒慢慢亮起；吃完后进入 2 秒淡黑跳转
       if (eatSeq.phase === 'fade') {
-        eatSeq.elapsed += delta;
+        eatSeq.elapsed += realStep;
         const fadeOut = T.MathUtils.clamp(eatSeq.elapsed / FADE_OUT_SECONDS, 0, 1);
         hud.setBlackout(fadeOut, 0);
         if (fadeOut >= 1 && !eatSeq.jumped) {
@@ -416,7 +420,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
       let currentEatPose = null;
 
       if (eatSeq.phase === 'walk') {
-        eatSeq.elapsed += delta;
+        eatSeq.elapsed += realStep;
         const wp = eatSeq.waypoints[eatSeq.wpIndex];
         const dx = wp.x - player.position.x;
         const dz = wp.z - player.position.z;
@@ -433,12 +437,12 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
           }
         } else {
           const desiredHeading = Math.atan2(-dx, -dz);
-          fox.root.rotation.y = steerFox(fox.root.rotation.y, desiredHeading, step);
+          fox.root.rotation.y = steerFox(fox.root.rotation.y, desiredHeading, walkStep);
           const walkSpeed = throne.isOnStairs(player.position) ? STAIR_WALK_SPEED : FOX_WALK_SPEED * 0.72;
-          const moveDist = Math.min(dist, walkSpeed * step);
+          const moveDist = Math.min(dist, walkSpeed * walkStep);
           player.position.x += (dx / dist) * moveDist;
           player.position.z += (dz / dist) * moveDist;
-          eatSeq.autoSpeed = moveDist / Math.max(step, 1e-4);
+          eatSeq.autoSpeed = moveDist / Math.max(walkStep, 1e-4);
         }
 
         // 台阶高度查询已平滑换级，直接跟随，避免二次缓动使脚落在踏面下。
@@ -452,7 +456,7 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
 
         currentSpeed = eatSeq.autoSpeed;
       } else if (eatSeq.phase === 'eat') {
-        eatSeq.elapsed += delta;
+        eatSeq.elapsed += realStep;
         fox.root.rotation.y = steerFox(fox.root.rotation.y, eatSeq.targetHeading, step);
         const targetY = kongshuiGround(player.position.x, player.position.z);
         player.position.y = targetY;

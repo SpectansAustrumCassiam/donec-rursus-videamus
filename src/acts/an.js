@@ -223,12 +223,12 @@ export function createAn(context) {
         position.z = CHENGYE_POS.z + (dz / d) * 0.78;
       }
     },
-    update(delta, active) {
+    update(delta, active, frameSeconds = delta) {
       const step = Math.min(delta, 0.05);
       clock.value += step;
       potatoTree?.update(clock.value);
       easterEgg?.update(step, active);
-      const mealStep = ruinThrone ? ruinThrone.update(step, active) : null;
+      const mealStep = ruinThrone ? ruinThrone.update(step, active, frameSeconds) : null;
       fox.update({
         delta: step,
         speed: mealStep ? mealStep.speed : player.speed,

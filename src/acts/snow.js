@@ -104,9 +104,9 @@ export function createSnow(context) {
     return true;
   }
 
-  function updateMechanism(delta, active) {
+  function updateMechanism(delta, active, realStep = delta) {
     if (!active) return;
-    mechanismTime += delta;
+    mechanismTime += lastImpact !== Infinity && !portal ? realStep : delta;
     props.update(delta);
     if (press.active) {
       const { depression, pressed } = press.update(delta, props.contact);
@@ -175,7 +175,8 @@ export function createSnow(context) {
     canMove: () => elapsed >= introSeconds && !press.active &&
       (lastImpact === Infinity || portal && mechanismTime - lastImpact >= 1),
     constrain,
-    update(delta, active) {
+    update(delta, active, frameSeconds = delta) {
+      const realStep = Math.min(Math.max(frameSeconds, delta), 0.5);
       const nearStoat = active && player.position.distanceToSquared(stoat.position) <= 2 ** 2;
       const atButton = buttonReady && player.position.distanceToSquared(props.contact) <= 1;
       caption.classList.toggle('is-visible', nearStoat && !atButton && !press.active &&
@@ -190,7 +191,7 @@ export function createSnow(context) {
       if (active) press.prepare(delta);
       fox.update({ delta: Math.min(delta, .05), speed: press.active ? press.speed : player.speed,
         onPawContact: player.speed > .1 ? tracks.stamp : undefined });
-      updateMechanism(delta, active);
+      updateMechanism(delta, active, realStep);
       tracks.update(delta);
       accents.update(delta, player.speed);
     },

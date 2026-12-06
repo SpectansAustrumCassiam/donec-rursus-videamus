@@ -246,7 +246,7 @@ export function createBeach({ player, hud, renderer, goTo, fromKongshui = false,
             // 对话期间玩家可自由走动，保持对话框直至按 E 读完四句
             hud.setNpcName(null);
           } else if (stage === 'fade-to-an') {
-            elapsed += delta;
+            elapsed += Math.min(Math.max(frameSeconds, delta), 0.5);
             const amount = T.MathUtils.smoothstep(elapsed, 0, AN_FADE_DURATION);
             hud.setBlackout(amount, 0);
             if (elapsed >= AN_FADE_DURATION) {

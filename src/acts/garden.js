@@ -79,7 +79,7 @@ export function createGarden(context) {
       }
       terrain.constrain(position,previous);
     },
-    update(delta,active) {
+    update(delta, active, frameSeconds = delta) {
       buildings.update(delta);
       terrain.update(delta);
       vegetation.update(delta);
@@ -87,7 +87,7 @@ export function createGarden(context) {
       rain.update(delta);
       water.update(delta);
       lotus.update(delta);
-      const acting = exit.update(delta,active);
+      const acting = exit.update(delta, active, frameSeconds);
       fox.update({ delta: Math.min(delta, .05), speed: acting?.speed ?? player.speed, eatPose: acting?.eatPose });
     },
     dispose() {

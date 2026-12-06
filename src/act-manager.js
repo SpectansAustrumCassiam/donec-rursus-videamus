@@ -69,10 +69,9 @@ export class ActManager {
   }
 
   update(delta, playing, frameSeconds = delta) {
-    const openingAct = this.phase === 'out' ? this.next : this.currentId;
-    const openingTransition = openingAct === 'beach' || openingAct === 'kongshui';
-    // Keep opening fades at their intended duration even when rendering is slow.
-    const fadeStep = openingTransition ? frameSeconds : delta;
+    // 切幕黑幕淡入淡出使用有界真实帧间隔，避免弱机低帧下被 delta<=0.06 拖成假死，
+    // 同时仍严格遵守 prepareRender() 渲染就绪门槛。
+    const fadeStep = Math.min(Math.max(frameSeconds, delta), 0.35);
     if (playing && this.phase === 'out') {
       this.opacity = Math.min(1, this.opacity + fadeStep / FADE_SECONDS);
       if (this.opacity === 1) {

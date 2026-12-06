@@ -430,8 +430,8 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
 
   function ground(x,z) { return Math.max(travel.ground(x,z), throne?.groundHeight(x,z) ?? 0); }
 
-  function stepMeal(delta) {
-    meal.time += delta;
+  function stepMeal(delta, realStep = delta) {
+    meal.time += meal.phase === 'eat' ? realStep : delta;
     let speed = 0, eatPose = null;
     const { entry } = meal;
     if (meal.phase === 'walk') {
@@ -490,7 +490,8 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       throne?.constrain(position,previous);
       portal?.constrain(position,previous);
     },
-    update(delta,active) {
+    update(delta, active, frameSeconds = delta) {
+      const realStep = Math.min(Math.max(frameSeconds, delta), 0.5);
       clock += delta;
       river.update(delta);
       mist.update(delta);
@@ -515,7 +516,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
         }
       }
       if (active && boxPhase) {
-        boxPhase.time += delta;
+        boxPhase.time += realStep;
         const time = boxPhase.time;
         player.actor.rotation.y = boxPhase.from + boxPhase.rotation*T.MathUtils.smootherstep(time,0,.30);
         const opening = T.MathUtils.smootherstep(time,0,.50);
@@ -526,7 +527,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       } else if (opened) rainbow.update(clock,1,1);
       updateStars(delta,clock,player.position,opened && onDeck(player.position.x,player.position.z));
       if (opened) portal?.update(delta,active);
-      if (active && meal) return stepMeal(delta);
+      if (active && meal) return stepMeal(delta, realStep);
       return null;
     },
     dispose() {
