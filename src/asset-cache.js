@@ -69,8 +69,13 @@ const RAW_MANIFEST = Object.freeze([
   { path: 'fonts/story-guange.woff2', label: '信纸字体', bytes: 134272 },
 ]);
 
-const memoryFallback = new Map();
-let storageDegraded = false;
+// 严格区分「读不可用」与「写受限」：
+// - cacheReadUnavailable: 仅在 Cache Storage 不存在或 caches.open() 失败时置位
+// - cacheWriteLimited: 在 cache.put() 抛 QuotaExceededError / 写失败时置位，绝不阻断已写入磁盘项的读取
+// - 不再使用全游戏 JS 内存缓存回退，避免弱机常驻 ~253 MB 导致白屏/OOM
+let cacheReadUnavailable = false;
+let cacheWriteLimited = false;
+let lastWriteError = null;
 let cachePromise = null;
 let cleanedOldCaches = false;
 
@@ -82,8 +87,24 @@ export function isCacheStorageSupported() {
   }
 }
 
-export function isStorageDegraded() {
-  return storageDegraded || !isCacheStorageSupported();
+export function isCacheReadAvailable() {
+  return isCacheStorageSupported() && !cacheReadUnavailable;
+}
+
+export function isCacheWriteLimited() {
+  return cacheWriteLimited || !isCacheReadAvailable();
+}
+
+export function getCacheWriteError() {
+  return lastWriteError;
+}
+
+export function resetCacheWriteLimit() {
+  cacheWriteLimited = false;
+  lastWriteError = null;
+  if (isCacheStorageSupported()) {
+    cacheReadUnavailable = false;
+  }
 }
 
 export function canonicalAssetUrl(url) {
@@ -115,11 +136,13 @@ export function getGameAssetManifest({
 }
 
 async function openDedicatedCache() {
-  if (!isCacheStorageSupported() || storageDegraded) return null;
+  if (!isCacheStorageSupported() || cacheReadUnavailable) return null;
   if (!cachePromise) {
     cachePromise = globalThis.caches.open(ASSET_CACHE_NAME).catch((error) => {
-      console.warn('专用资源缓存不可用，将使用临时内存回退', error);
-      storageDegraded = true;
+      console.warn('专用资源缓存打开失败，将改为按场景实时加载', error);
+      cacheReadUnavailable = true;
+      cacheWriteLimited = true;
+      lastWriteError = error;
       cachePromise = null;
       return null;
     });
@@ -144,46 +167,40 @@ export async function cleanupObsoleteAssetCaches() {
   }
 }
 
+// 即使 cacheWriteLimited 为 true，仍继续从磁盘专用缓存读取已成功写入的资源
 export async function readCachedAsset(url, { asBlob = false } = {}) {
   const key = canonicalAssetUrl(url);
-  if (memoryFallback.has(key)) {
-    const entry = memoryFallback.get(key);
-    return asBlob ? new Blob([entry.buffer], { type: entry.type }) : entry.buffer.slice(0);
-  }
   const cache = await openDedicatedCache();
   if (!cache) return null;
   try {
     const response = await cache.match(key);
     if (!response || !response.ok) return null;
     return asBlob ? await response.blob() : await response.arrayBuffer();
-  } catch {
+  } catch (error) {
+    console.warn('读取专用资源缓存失败', error);
     return null;
   }
 }
 
+// 写入磁盘专用缓存；遇 QuotaExceededError 或写失败时标记写受限，绝不将整套游戏资产常驻 JS 内存
 export async function writeCachedAsset(url, data, contentType = '') {
+  if (cacheWriteLimited || !isCacheReadAvailable()) return false;
   const key = canonicalAssetUrl(url);
   const bytes = data instanceof Blob ? await data.arrayBuffer() : data;
   if (!(bytes instanceof ArrayBuffer)) return false;
 
   const cache = await openDedicatedCache();
-  if (cache) {
-    try {
-      const headers = new Headers();
-      if (contentType) headers.set('content-type', contentType);
-      headers.set('content-length', String(bytes.byteLength));
-      await cache.put(key, new Response(bytes.slice(0), { status: 200, headers }));
-      return true;
-    } catch (error) {
-      console.warn('写入专用资源缓存失败，回退到临时内存缓存', error);
-      storageDegraded = true;
-    }
-  }
-
+  if (!cache) return false;
   try {
-    memoryFallback.set(key, { buffer: bytes.slice(0), type: contentType });
+    const headers = new Headers();
+    if (contentType) headers.set('content-type', contentType);
+    headers.set('content-length', String(bytes.byteLength));
+    await cache.put(key, new Response(bytes.slice(0), { status: 200, headers }));
     return true;
-  } catch {
+  } catch (error) {
+    console.warn('写入专用资源缓存受限，停止继续写入（已写入项仍可读取）', error);
+    cacheWriteLimited = true;
+    lastWriteError = error;
     return false;
   }
 }
@@ -191,9 +208,6 @@ export async function writeCachedAsset(url, data, contentType = '') {
 export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
   const supported = isCacheStorageSupported();
   const cachedSet = new Set();
-  for (const item of manifest) {
-    if (memoryFallback.has(item.url)) cachedSet.add(item.url);
-  }
   const cache = await openDedicatedCache();
   if (cache) {
     try {
@@ -202,8 +216,9 @@ export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
       for (const item of manifest) {
         if (existing.has(item.url)) cachedSet.add(item.url);
       }
-    } catch {
-      storageDegraded = true;
+    } catch (error) {
+      console.warn('检查专用资源缓存目录失败', error);
+      cacheReadUnavailable = true;
     }
   }
   let cachedBytes = 0;
@@ -214,7 +229,8 @@ export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
   }
   return {
     supported,
-    degraded: isStorageDegraded(),
+    readAvailable: isCacheReadAvailable(),
+    writeLimited: isCacheWriteLimited(),
     cachedSet,
     cachedCount: cachedSet.size,
     totalCount: manifest.length,
@@ -226,9 +242,11 @@ export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
 
 // Clear ONLY this game's dedicated downloaded asset cache. Never touches save data (localStorage) or unrelated caches.
 export async function clearGameAssetCache() {
-  memoryFallback.clear();
   cachePromise = null;
   cleanedOldCaches = false;
+  cacheReadUnavailable = false;
+  cacheWriteLimited = false;
+  lastWriteError = null;
   const deleted = [];
   if (!isCacheStorageSupported()) {
     return { cleared: true, supported: false, deleted };

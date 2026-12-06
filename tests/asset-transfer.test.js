@@ -6,11 +6,15 @@ import {
   clearGameAssetCache,
   getGameAssetManifest,
   inspectCacheStatus,
+  isCacheReadAvailable,
+  isCacheWriteLimited,
   readCachedAsset,
+  resetCacheWriteLimit,
   writeCachedAsset,
 } from '../src/asset-cache.js';
+import { runDownloadGate } from '../src/download-gate.js';
 
-function createFakeCacheStorage() {
+function createFakeCacheStorage({ failPutPredicate = null } = {}) {
   const buckets = new Map();
   return {
     buckets,
@@ -23,6 +27,11 @@ function createFakeCacheStorage() {
           return entry ? entry.clone() : undefined;
         },
         async put(key, response) {
+          if (failPutPredicate?.(key, store)) {
+            const err = new Error('Quota exceeded');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
           store.set(key, response.clone());
         },
         async keys() {
@@ -35,6 +44,39 @@ function createFakeCacheStorage() {
     },
     async delete(name) {
       return buckets.delete(name);
+    },
+  };
+}
+
+function createFakeGateDom() {
+  const makeEl = (id, hidden = false) => {
+    const listeners = new Map();
+    return {
+      id,
+      hidden,
+      textContent: '',
+      style: {},
+      setAttribute() {},
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      click() { listeners.get('click')?.(); },
+    };
+  };
+  const els = {
+    'download-gate': makeEl('download-gate', true),
+    'download-start': makeEl('download-start', false),
+    'download-retry': makeEl('download-retry', true),
+    'download-continue': makeEl('download-continue', true),
+    'download-progress-wrap': makeEl('download-progress-wrap', true),
+    'download-progress-bar': makeEl('download-progress-bar', false),
+    'download-status': makeEl('download-status', false),
+    'download-detail': makeEl('download-detail', false),
+    'download-note': makeEl('download-note', true),
+  };
+  return {
+    els,
+    document: {
+      baseURI: 'http://localhost/',
+      getElementById(id) { return els[id] ?? null; },
     },
   };
 }
@@ -109,6 +151,97 @@ test('dedicated cache hits without re-fetching, supports same-version resume, an
   }
 });
 
+test('QuotaExceededError on second write preserves reading first on-disk item and does not accumulate JS memory', async () => {
+  const prevCaches = globalThis.caches;
+  const fake = createFakeCacheStorage({
+    failPutPredicate: (key) => key.endsWith('/b') || key.endsWith('/c'),
+  });
+  globalThis.caches = fake;
+  try {
+    await clearGameAssetCache();
+    const okA = await writeCachedAsset('/a', Uint8Array.of(11, 22, 33).buffer, 'application/octet-stream');
+    assert.equal(okA, true);
+    const okB = await writeCachedAsset('/b', Uint8Array.of(44, 55, 66).buffer, 'application/octet-stream');
+    assert.equal(okB, false);
+
+    // 写受限不能阻断已落盘第一项的读取
+    assert.equal(isCacheReadAvailable(), true);
+    assert.equal(isCacheWriteLimited(), true);
+    const firstOnDisk = fake.buckets.get(ASSET_CACHE_NAME)?.has('http://localhost/a');
+    assert.equal(firstOnDisk, true);
+    const readA = await readCachedAsset('/a');
+    assert.ok(readA, '第一项已落盘，QuotaExceededError 后仍必须能读出');
+    assert.deepEqual([...new Uint8Array(readA)], [11, 22, 33]);
+
+    // 失败项不进入全量 JS 内存回退
+    assert.equal(await readCachedAsset('/b'), null);
+    assert.equal(await writeCachedAsset('/c', Uint8Array.of(77, 88).buffer), false);
+    assert.equal(await readCachedAsset('/c'), null);
+
+    // 重置写限制后可恢复写入
+    resetCacheWriteLimit();
+    assert.equal(isCacheWriteLimited(), false);
+  } finally {
+    globalThis.caches = prevCaches;
+  }
+});
+
+test('download gate halts full pre-download on QuotaExceededError and offers on-demand continue + retry', async (t) => {
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const fake = createFakeCacheStorage({
+    failPutPredicate: (key) => key.endsWith('/item-2.glb'),
+  });
+  const { els, document: fakeDoc } = createFakeGateDom();
+  globalThis.caches = fake;
+  globalThis.document = fakeDoc;
+  globalThis.location = { protocol: 'https:', href: 'http://localhost/' };
+  try {
+    await clearGameAssetCache();
+    const fetchedUrls = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      fetchedUrls.push(String(url));
+      return new Response(Uint8Array.of(1, 2, 3, 4), { status: 200 });
+    });
+    const miniManifest = [
+      { path: 'item-1.glb', url: 'http://localhost/item-1.glb', label: '资产1', bytes: 4 },
+      { path: 'item-2.glb', url: 'http://localhost/item-2.glb', label: '资产2', bytes: 4 },
+      { path: 'item-3.glb', url: 'http://localhost/item-3.glb', label: '资产3', bytes: 4 },
+      { path: 'item-4.glb', url: 'http://localhost/item-4.glb', label: '资产4', bytes: 4 },
+    ];
+    let entered = false;
+    const gatePromise = runDownloadGate({
+      onReady: () => { entered = true; },
+      concurrency: 1,
+      manifest: miniManifest,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    els['download-start'].click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 在第 2 项触发 QuotaExceededError 后立即停止，不再继续拉取第 3、4 项
+    assert.equal(fetchedUrls.length, 2);
+    assert.equal(els['download-continue'].hidden, false);
+    assert.equal(els['download-retry'].hidden, false);
+    assert.equal(entered, false);
+    // 第 1 项已落盘且仍可读出
+    assert.deepEqual([...new Uint8Array(await readCachedAsset('http://localhost/item-1.glb'))], [1, 2, 3, 4]);
+    assert.equal(await readCachedAsset('http://localhost/item-2.glb'), null);
+
+    // 点击「按场景加载继续玩」正常进入游戏
+    els['download-continue'].click();
+    const result = await gatePromise;
+    assert.equal(entered, true);
+    assert.equal(result.onDemandFallback, true);
+    assert.equal(result.cachedCount, 1);
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 test('manifest contains all 55 original assets and never requests .glb.gz', async (t) => {
   const manifest = getGameAssetManifest({ base: '/', isDev: false });
   assert.equal(manifest.length, 55);
@@ -130,19 +263,38 @@ test('manifest contains all 55 original assets and never requests .glb.gz', asyn
   assert.match(requested[0], /%E9%BE%99%E6%A4%85\.glb$/);
 });
 
-test('unsupported Cache Storage degrades gracefully without throwing', async () => {
+test('unsupported Cache Storage offers on-demand continue without JS memory accumulation or throwing', async () => {
   const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const { els, document: fakeDoc } = createFakeGateDom();
   globalThis.caches = undefined;
+  globalThis.document = fakeDoc;
+  globalThis.location = { protocol: 'https:', href: 'http://localhost/' };
   try {
     await clearGameAssetCache();
-    const ok = await writeCachedAsset('/models/fallback.glb', Uint8Array.of(1, 2, 3).buffer, 'model/gltf-binary');
-    assert.equal(ok, true);
-    const hit = new Uint8Array(await readCachedAsset('/models/fallback.glb'));
-    assert.deepEqual([...hit], [1, 2, 3]);
+    assert.equal(await writeCachedAsset('/models/fallback.glb', Uint8Array.of(1, 2, 3).buffer), false);
+    assert.equal(await readCachedAsset('/models/fallback.glb'), null);
+
+    let entered = false;
+    const gatePromise = runDownloadGate({
+      onReady: () => { entered = true; },
+      manifest: [{ path: 'a.glb', url: 'http://localhost/a.glb', label: 'A', bytes: 4 }],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(els['download-start'].hidden, true);
+    assert.equal(els['download-continue'].hidden, false);
+    assert.equal(els['download-retry'].hidden, false);
+    els['download-continue'].click();
+    const res = await gatePromise;
+    assert.equal(entered, true);
+    assert.equal(res.onDemandFallback, true);
+
     const cleared = await clearGameAssetCache();
     assert.equal(cleared.cleared, true);
-    assert.equal(await readCachedAsset('/models/fallback.glb'), null);
   } finally {
     globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
   }
 });
