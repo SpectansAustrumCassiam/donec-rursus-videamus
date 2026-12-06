@@ -210,11 +210,7 @@ function createGraffitiWallMaterial(variant = 'main') {
   colorCanvas.width = W; colorCanvas.height = H;
   const ctx = colorCanvas.getContext('2d');
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = W; bumpCanvas.height = H;
-  const bctx = bumpCanvas.getContext('2d');
-
-  // 离屏文字裁剪画布（使用 source-atop 保留亮彩渐变与拼贴小块！）
+  // 离屏文字裁剪画布（使用 source-atop 保留亮彩渐变与拼贴小块，绘完立即释放临时像素缓冲）
   const letterCanvas = document.createElement('canvas');
   letterCanvas.width = W; letterCanvas.height = 460;
   const lctx = letterCanvas.getContext('2d');
@@ -223,8 +219,6 @@ function createGraffitiWallMaterial(variant = 'main') {
 
   // 1. 透明底画布：所有涂鸦直接喷绘并融合到原版 破损老屋.glb 自身真实墙面纹理上（不再盖假砖墙贴片）
   ctx.clearRect(0, 0, W, H);
-  bctx.fillStyle = '#c8c8c8';
-  bctx.fillRect(0, 0, W, H);
 
   // 2. 街头随性喷漆底雾、飞溅漆点、手绘箭头/星星/涂鸦涂抹底色
   const mistCols = ['rgba(255,105,65,0.22)', 'rgba(90,210,245,0.20)', 'rgba(245,210,75,0.20)', 'rgba(240,105,170,0.20)', 'rgba(130,210,95,0.18)', 'rgba(155,115,245,0.20)'];
@@ -475,6 +469,9 @@ function createGraffitiWallMaterial(variant = 'main') {
     drawDoodle('crown', W * 0.12, H * 0.34, 40, '#ff884c', -0.2);
   }
 
+  // 立即释放离屏临时画布缓冲，保留 colorCanvas 供 WebGL 上下文恢复时重传
+  letterCanvas.width = 0;
+  letterCanvas.height = 0;
   const map = new T.CanvasTexture(colorCanvas);
   map.colorSpace = T.SRGBColorSpace;
   map.anisotropy = 8;
@@ -528,6 +525,8 @@ function addWalkableGraffitiHouse(scene, circleColliders, wallColliders) {
   const mainTex = createGraffitiWallMaterial('main').map;
   const northTex = createGraffitiWallMaterial('north').map;
   const southTex = createGraffitiWallMaterial('south').map;
+  // 登记到 extraTextures：纳入入场 GPU 预上传、webglcontextrestored 自动重传与离场释放
+  group.userData.extraTextures = [mainTex, northTex, southTex];
 
   const load = loadOriginalModel({ original: '破损老屋.glb', label: '老屋' }, (gltf) => {
     const shell = gltf.scene;
@@ -598,18 +597,19 @@ function addWalkableGraffitiHouse(scene, circleColliders, wallColliders) {
     group.updateMatrixWorld(true);
   }, new GLTFLoader());
 
-  // 四个角柱防穿模圆体 + 三面实墙与东墙门洞两侧 AABB（大门洞 z ∈ [cz-1.7, cz+1.7] 保持完全畅通）
+  // 按 破损老屋.glb 真实包围盒（worldX ∈ [-16.96, -8.04], worldZ ∈ [-6.99, +2.99]）补全三面实墙与东墙门洞两侧碰撞
+  // 真门洞位于东墙 z ∈ [-3.84, -0.16]，保留 z ∈ [-3.55, -0.45]（宽 3.1m）完全畅通可进出
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      circleColliders.push({ x: cx + sx * 4.3, z: cz + sz * 4.5, r: 0.55 });
+      circleColliders.push({ x: cx + sx * 4.46, z: cz + sz * 4.99, r: 0.55 });
     }
   }
   wallColliders.push(
-    { minX: cx - 4.55, maxX: cx - 3.85, minZ: cz - 4.65, maxZ: cz + 4.65 }, // 西实墙
-    { minX: cx - 4.55, maxX: cx + 4.55, minZ: cz - 4.65, maxZ: cz - 3.95 }, // 北实墙
-    { minX: cx - 4.55, maxX: cx + 4.55, minZ: cz + 3.95, maxZ: cz + 4.65 }, // 南实墙
-    { minX: cx + 3.85, maxX: cx + 4.55, minZ: cz - 4.65, maxZ: cz - DOOR_HALF_W }, // 东墙北侧
-    { minX: cx + 3.85, maxX: cx + 4.55, minZ: cz + DOOR_HALF_W, maxZ: cz + 4.65 }, // 东墙南侧
+    { minX: -17.45, maxX: -16.45, minZ: -7.45, maxZ: 3.45 }, // 西实墙 (实墙 x=-16.96)
+    { minX: -17.45, maxX: -7.55, minZ: -7.45, maxZ: -6.50 }, // 北实墙 (实墙 z=-6.99)
+    { minX: -17.45, maxX: -7.55, minZ: 2.50, maxZ: 3.45 },   // 南实墙 (实墙 z=+2.99)
+    { minX: -8.55, maxX: -7.55, minZ: -7.45, maxZ: -3.55 },  // 东墙北侧 (实墙 x=-8.04)
+    { minX: -8.55, maxX: -7.55, minZ: -0.45, maxZ: 3.45 },   // 东墙南侧 (实墙 x=-8.04)
   );
 
   const interiorBounce = new T.PointLight('#ffe2c2', 2.4, 15.0, 1.4);

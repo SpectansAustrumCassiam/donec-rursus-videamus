@@ -19,6 +19,7 @@ import './style.css';
 import { boundMobileShadows, createLandscape } from './landscape.js';
 import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
 import { runDownloadGate } from './download-gate.js';
+import { collectSceneTextures } from './art/source-gltf.js';
 
 const world = document.querySelector('#world');
 const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -110,11 +111,34 @@ document.addEventListener('keyup', event => {
 });
 window.addEventListener('blur', () => { eHeld = false; });
 
+let contextLost = false;
+let contextLostCount = 0;
+let contextRestoredCount = 0;
+
 canvas.addEventListener('webglcontextlost', (event) => {
   event.preventDefault();
+  contextLost = true;
+  contextLostCount++;
+  previous = undefined;
+  hud.setSceneLoading('图形上下文已中断，正在恢复画面…', null);
 });
 canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  contextRestoredCount++;
+  previous = undefined;
   resize();
+  noise.needsUpdate = true;
+  const currentScene = manager.current?.scene;
+  if (currentScene) {
+    const textures = collectSceneTextures(currentScene);
+    for (const tex of textures) {
+      tex.needsUpdate = true;
+      try { renderer.initTexture(tex); } catch {}
+    }
+    try { renderer.initTexture(noise); } catch {}
+    try { renderer.compile(currentScene, shotCamera ?? camera); } catch {}
+  }
+  hud.setSceneLoading(null);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) audio.stop();
@@ -138,7 +162,7 @@ function startGame() {
   sampledAct = manager.currentId;
   fpsStart = performance.now();
   renderer.setAnimationLoop((now) => {
-    if (document.hidden || landscape.blocked) {
+    if (document.hidden || landscape.blocked || contextLost) {
       audio.stop();
       previous = undefined;
       return;
@@ -172,6 +196,9 @@ window.__csya = {
   assetCacheName: ASSET_CACHE_NAME,
   clearGameAssetCache,
   get started() { return started; },
+  get contextLost() { return contextLost; },
+  get contextLostCount() { return contextLostCount; },
+  get contextRestoredCount() { return contextRestoredCount; },
 };
 window.__csya.fps = () => { const f = frames / ((performance.now() - fpsStart) / 1000); frames = 0; fpsStart = performance.now(); return f; };
 renderer.info.autoReset = true;

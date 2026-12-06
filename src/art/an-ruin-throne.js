@@ -156,19 +156,20 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
   const RUIN_HALF_X = 3.5;
   const RUIN_HALF_Z = 3.2;
   const DOOR_HALF_W = 1.65;
-  // 三面实墙 + 正面门洞两侧防穿墙 AABB（大门洞 |x - cx| < 1.65 完全畅通，老屋下沉后自动失效）
+  // 按 破损老屋.glb 真实包围盒（worldX ∈ [-11.01, -2.59], worldZ ∈ [-16.56, -9.04]）补全三面实墙与门洞两侧碰撞
+  // 真门洞位于南墙 x ∈ [-8.26, -5.34]，保留 x ∈ [-8.10, -5.50]（宽 2.6m）畅通；老屋下沉后自动失效
   const wallColliders = [
-    { minX: cx - 3.65, maxX: cx + 3.65, minZ: cz - 3.35, maxZ: cz - 2.75 }, // 北背墙
-    { minX: cx - 3.65, maxX: cx - 3.05, minZ: cz - 3.35, maxZ: cz + 3.35 }, // 西实墙
-    { minX: cx + 3.05, maxX: cx + 3.65, minZ: cz - 3.35, maxZ: cz + 3.35 }, // 东实墙
-    { minX: cx - 3.65, maxX: cx - DOOR_HALF_W, minZ: cz + 2.75, maxZ: cz + 3.35 }, // 南墙西侧
-    { minX: cx + DOOR_HALF_W, maxX: cx + 3.65, minZ: cz + 2.75, maxZ: cz + 3.35 }, // 南墙东侧
+    { minX: -11.45, maxX: -2.15, minZ: -17.00, maxZ: -16.05 }, // 北背墙 (实墙 z=-16.56)
+    { minX: -11.45, maxX: -10.50, minZ: -17.00, maxZ: -8.55 }, // 西实墙 (实墙 x=-11.01)
+    { minX: -3.10, maxX: -2.15, minZ: -17.00, maxZ: -8.55 },   // 东实墙 (实墙 x=-2.59)
+    { minX: -11.45, maxX: -8.10, minZ: -9.55, maxZ: -8.55 },   // 南墙西侧 (实墙 z=-9.04)
+    { minX: -5.50, maxX: -2.15, minZ: -9.55, maxZ: -8.55 },    // 南墙东侧 (实墙 z=-9.04)
   ];
   const cornerColliders = [
-    { x: cx - 3.3, z: cz - 3.0, r: 0.55 },
-    { x: cx + 3.3, z: cz - 3.0, r: 0.55 },
-    { x: cx - 3.3, z: cz + 3.0, r: 0.55 },
-    { x: cx + 3.3, z: cz + 3.0, r: 0.55 },
+    { x: cx - 4.21, z: cz - 3.76, r: 0.55 },
+    { x: cx + 4.21, z: cz - 3.76, r: 0.55 },
+    { x: cx - 4.21, z: cz + 3.76, r: 0.55 },
+    { x: cx + 4.21, z: cz + 3.76, r: 0.55 },
   ];
 
   let disposed = false;

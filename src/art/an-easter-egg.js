@@ -1,13 +1,13 @@
-// 终幕《岸》彩蛋模块：
-// 仅当玩家选择红色麻辣烫作为最后一杯进入（或通过 ?act=an_egg 预览）时出现：
-// 1. 沙滩开阔处出现绿色按钮（public/models/绿色按钮.glb），走近按 E 触发“狐狸俯身按下 + 按钮下陷闪光回弹”动画
-// 2. 天空高处掉下一颗巨大的钢蛋（public/models/钢蛋.glb，高约 4.5m）砸落到沙滩并激起沙尘
-// 3. 钢蛋落地后静静矗立，等待玩家走近（4.2m 内）才剧烈震动裂解成金属碎片，在原地化作第一幕小岛最初的那扇门（createDoor）
-// 4. 走近按 E 开门并穿过，回到第一幕小岛（island）形成首尾闭环
+// 终幕《岸》红杯末杯正式路线（及 ?act=an_egg 预览）：
+// 仅当玩家完成三杯且红色麻辣烫为最后一杯进入《岸》（或通过 ?act=an_egg / ?act=an&egg=1 预览）时出现：
+// 1. 沙滩开阔处出现绿色按钮（public/models/绿色按钮.glb，区别于雪山雪貂那组），走近按 E 触发俯身按下动画
+// 2. 天空高处掉下一颗巨大的钢蛋（public/models/钢蛋.glb，高约 4.5m）砸落到沙滩
+// 3. 钢蛋落地后静静矗立，等待玩家走近（4.2m 内）震动解体成金属碎片，在原地化作关着的原回岛门（warmReveal: false，门上看不到岛预览）
+// 4. 走近按 E 开门并穿过，前往暴雨小岛（storm_island）
 
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createDoor } from './door.js';
+import { createStoryPortal } from './story-portal.js';
 import { loadOriginalModel } from './source-gltf.js';
 
 const BUTTON_POS = { x: -1.6, z: 2.2 };
@@ -38,12 +38,20 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
   eggGroup.visible = false;
   scene.add(eggGroup);
 
-  // 第一幕小岛最开始的那扇门（放在独立容器 doorHolder 内控制显隐）
+  // 钢蛋解体后在原地显露关着的原回岛门（warmReveal: false 绝不显示岛预览，开门穿过回暴雨小岛）
   const doorHolder = new T.Group();
-  doorHolder.name = '小岛最初的那扇门容器';
+  doorHolder.name = '钢蛋化成的回岛门容器';
   doorHolder.visible = false;
   scene.add(doorHolder);
-  const door = createDoor(doorHolder, EGG_LAND_POS.x, landY, EGG_LAND_POS.z);
+  const doorAnchor = new T.Vector3(EGG_LAND_POS.x, landY, EGG_LAND_POS.z);
+  const doorFocus = doorAnchor.clone().add(new T.Vector3(0, 1.12, 0));
+  const portal = createStoryPortal(doorHolder, {
+    x: EGG_LAND_POS.x,
+    y: landY,
+    z: EGG_LAND_POS.z,
+    yaw: 0,
+    onCross: () => goTo?.('storm_island'),
+  });
 
   // 钢蛋解体金属碎片粒子（48 块旋转飞散渐隐）
   const SHARD_COUNT = 48;
@@ -160,15 +168,17 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
     },
     {
       label: '开门',
-      anchor: door.focusPoint,
-      focus: door.focusPoint,
+      anchor: doorAnchor,
+      focus: doorFocus,
       blockers: [],
-      available: () => phase === 'door' && doorHolder.visible && !door.opened,
-      activate: () => door.open(),
+      available: () => phase === 'door' && doorHolder.visible && portal.canOpen(player),
+      activate: () => {
+        if (phase === 'door' && doorHolder.visible && portal.canOpen(player)) portal.open();
+      },
     },
   ];
 
-  function update(delta) {
+  function update(delta, active = true) {
     const dt = Math.min(delta, 0.05);
 
     if (phase === 'pressing') {
@@ -237,7 +247,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
       }
     } else if (phase === 'shaking') {
       timer += dt;
-      // 靠近后剧烈震动 0.75 秒再裂解化作小岛之门
+      // 靠近后剧烈震动 0.75 秒再裂解化作回岛门
       const p = T.MathUtils.clamp(timer / 0.75, 0, 1);
       eggGroup.position.x = EGG_LAND_POS.x + Math.sin(timer * 62) * 0.09 * p;
       eggGroup.position.z = EGG_LAND_POS.z + Math.cos(timer * 54) * 0.08 * p;
@@ -276,11 +286,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
         phase = 'door';
       }
     } else if (phase === 'door') {
-      door.update(dt);
-      door.setHandleHint(!door.opened && door.within(player.position));
-      if (door.crossed(player.position, player.previous)) {
-        goTo?.('island');
-      }
+      portal.update(dt, active, player);
     }
   }
 
@@ -295,7 +301,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
       }
     }
     if (phase === 'door' && doorHolder.visible) {
-      door.constrain(position, previous);
+      portal.constrain(position, previous);
     }
   }
 
@@ -311,6 +317,7 @@ export function createAnEasterEgg(scene, { ground, player, goTo, enabled = false
     dispose() {
       buttonLoad.cancel?.();
       eggLoad.cancel?.();
+      portal.dispose();
     },
   };
 }

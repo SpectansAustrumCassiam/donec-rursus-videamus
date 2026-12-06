@@ -104,6 +104,9 @@ export function disposeScene(scene) {
   scene.traverse((node) => {
     if (node.isInstancedMesh || node.isLight && node.shadow) resources.add(node);
     if (node.geometry) resources.add(node.geometry);
+    if (Array.isArray(node.userData?.extraTextures)) {
+      for (const tex of node.userData.extraTextures) if (tex?.isTexture) resources.add(tex);
+    }
     const materials = Array.isArray(node.material) ? node.material : [node.material];
     for (const material of materials) {
       if (!material || resources.has(material)) continue;

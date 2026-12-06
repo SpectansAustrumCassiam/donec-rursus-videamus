@@ -1,9 +1,9 @@
 // 终幕沙滩场景：《岸》
 // - 写实暖桃暮色海天（带雪景同款柔和太阳）+ 双层微法线/交替蕾丝白沫海浪 + 512×512 烘焙湿润灰褐沙滩与狐狸脚印
 // - 左侧破旧海边涂鸦老屋（原版 破损老屋.glb 镂空门洞 + 自由张扬不协调街头涂鸦 + 真沙滩地面）+ 门口旁结满精细土豆的土豆树（靠近显示“土豆树”）
-// - 房子背面靠海侧：可进入的原版破旧老屋，内放工具箱，打开喷涌大量精细防穿模土豆 -> 老屋下沉入土 -> 龙椅王座配原版风起云涌气流升出地面（摆放剩余未吃麻辣烫）
+// - 红杯不是最后一杯时：房子背面靠海侧为可进入破旧老屋 + 工具箱喷土豆 + 老屋下沉 + 龙椅王座与剩余未吃麻辣烫升起
+// - 红杯为最后一杯（三杯全齐）时：不出现工具箱/喷土豆/旧屋替换龙椅路线，正式触发绿色按钮 -> 巨大钢蛋落下 -> 靠近解体为关着的原回岛门（无岛预览）-> 开门穿过回暴雨小岛
 // - 远处海边：盘腿面海而坐的程野，靠近显示“程野”并可逐句对话（你在祈祷什么。/ 你在恐惧什么。/ 你在忧伤什么。），说完即止无跳转
-// - 红杯最后完成时，屋内工具箱的原有流程结束后，龙椅位置打开暴雨岛的门。
 
 import * as T from 'three';
 import { disposeScene } from '../act-manager.js';
@@ -14,7 +14,7 @@ import { createAnTerrain, HOUSE_CENTER, POTATO_TREE_POS } from '../art/an-terrai
 import { createAnEasterEgg } from '../art/an-easter-egg.js';
 import { createAnRuinThrone, RUIN_CENTER } from '../art/an-ruin-throne.js';
 import { createWatcher } from '../art/beach-watcher.js';
-import { createBranchPortal, returnToKongshui } from '../art/cup-branch-end.js';
+import { returnToKongshui } from '../art/cup-branch-end.js';
 
 const CHENGYE_Z = -23.5;
 const CHENGYE_POS = { x: anShoreX(CHENGYE_Z) - 3.15, z: CHENGYE_Z };
@@ -33,16 +33,25 @@ export function createAn(context) {
   const { look, sun } = createAnSeaSky(scene, { noise, clock });
   const { terrain, ground, constrain, potatoTree, loads: terrainLoads, cancel: cancelTerrain } = createAnTerrain(scene, { noise, clock, sun });
 
-  // 房子背面靠海处：可进入破旧老屋 + 工具箱喷土豆 + 老屋下沉 + 龙椅王座（带汹涌云雾与剩余未吃麻辣烫）升起
+  // 红杯最后完成（三杯全齐）或显式预览时：走绿色按钮 -> 巨大钢蛋 -> 原回岛门 -> 暴雨小岛，绝不出现工具箱/喷土豆/旧屋替换龙椅路线；
+  // 红杯非末杯时：保留旧屋工具箱、喷土豆与升起龙椅（剩余杯），不出现绿色按钮/钢蛋。
   const redFinal = cupJourney.isFinalAt('red', 'an');
-  const ruinThrone = createAnRuinThrone(scene, context, { ground, replaceThrone:redFinal });
-  const combinedGround = (x, z) => ruinThrone.groundHeight(x, z);
+  const params = new URLSearchParams(location.search);
+  const eggPreview = forceEgg || (params.get('act') === 'an' && params.get('egg') === '1');
+  const useSteelEggFinale = redFinal || eggPreview;
+
+  const ruinThrone = useSteelEggFinale
+    ? null
+    : createAnRuinThrone(scene, context, { ground, replaceThrone: false });
+  const combinedGround = (x, z) => (ruinThrone ? ruinThrone.groundHeight(x, z) : ground(x, z));
   const { x: ruinX, z: ruinZ } = RUIN_CENTER;
-  const portal = redFinal
-    ? createBranchPortal(scene, context, { x:ruinX, y:ground(ruinX, ruinZ), z:ruinZ }) : null;
-  const returnTarget = cupJourney.canReturnAt('red', 'an')
+  const returnTarget = !useSteelEggFinale && cupJourney.canReturnAt('red', 'an')
     ? returnToKongshui(ruinX + 1.9, ground(ruinX + 1.9, ruinZ + 1.7), ruinZ + 1.7, goTo) : null;
-  if (returnTarget) returnTarget.available = () => ruinThrone.getPhase() === 'throne_ready';
+  if (returnTarget) returnTarget.available = () => ruinThrone?.getPhase() === 'throne_ready';
+
+  const easterEgg = useSteelEggFinale
+    ? createAnEasterEgg(scene, { ground: combinedGround, player, goTo, enabled: true })
+    : null;
 
   // 远处海边盘腿面海而坐的程野（远离出生点约 30m，安静坐在浪边）
   const chengYe = createWatcher();
@@ -65,7 +74,7 @@ export function createAn(context) {
     anchor: chengYeAnchor,
     focus: chengYeAnchor,
     blockers: [],
-    available: () => chengYe.load.ready && chengYe.root.children.length > 0 && !chengYeDone && !ruinThrone.busy
+    available: () => chengYe.load.ready && chengYe.root.children.length > 0 && !chengYeDone && !ruinThrone?.busy
       && Math.hypot(player.position.x - CHENGYE_POS.x, player.position.z - CHENGYE_POS.z) <= 4.2,
     activate() {
       if (chengYeDone) return;
@@ -82,13 +91,6 @@ export function createAn(context) {
       }
     },
   };
-
-  // 旧钢蛋原型保留于独立预览。正式三杯路线使用旧屋末端的单向门。
-  const params = new URLSearchParams(location.search);
-  const eggPreview = forceEgg || (params.get('act') === 'an' && params.get('egg') === '1');
-  const easterEgg = eggPreview
-    ? createAnEasterEgg(scene, { ground: combinedGround, player, goTo, enabled: true })
-    : null;
 
   const fox = createFoxModel(combinedGround);
   scene.add(fox.root);
@@ -146,7 +148,7 @@ export function createAn(context) {
       player.updateCamera(0);
     },
     triggerToolbox() {
-      ruinThrone.triggerOpen();
+      ruinThrone?.triggerOpen();
     },
     spawnEasterEgg() {
       easterEgg?.enableEgg();
@@ -169,7 +171,7 @@ export function createAn(context) {
       { label: '狐狸', load: fox.load },
       { label: '程野', load: chengYe.load },
       ...terrainLoads,
-      ...ruinThrone.loads,
+      ...(ruinThrone?.loads ?? []),
       ...(easterEgg?.loads ?? []),
     ],
   });
@@ -177,8 +179,8 @@ export function createAn(context) {
   return {
     scene,
     look,
-    interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...ruinThrone.interactions,
-      ...(returnTarget ? [returnTarget] : []), ...(portal ? [portal.interaction] : [])],
+    interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...(ruinThrone?.interactions ?? []),
+      ...(returnTarget ? [returnTarget] : [])],
     prepareRender,
     enter() {
       clock.value = 0;
@@ -207,12 +209,11 @@ export function createAn(context) {
       });
       window.__an = debugApi;
     },
-    canMove: () => !ruinThrone.busy && !easterEgg?.isPressing?.(),
+    canMove: () => !ruinThrone?.busy && !easterEgg?.isPressing?.(),
     constrain(position, previous) {
       constrain(position);
-      ruinThrone.constrain(position, previous);
+      ruinThrone?.constrain(position, previous);
       easterEgg?.constrain(position, previous);
-      portal?.constrain(position, previous);
       // 程野实体防穿模
       const dx = position.x - CHENGYE_POS.x;
       const dz = position.z - CHENGYE_POS.z;
@@ -226,9 +227,8 @@ export function createAn(context) {
       const step = Math.min(delta, 0.05);
       clock.value += step;
       potatoTree?.update(clock.value);
-      easterEgg?.update(step);
-      const mealStep = ruinThrone.update(step, active);
-      portal?.update(step, active && ruinThrone.getPhase() === 'throne_ready');
+      easterEgg?.update(step, active);
+      const mealStep = ruinThrone ? ruinThrone.update(step, active) : null;
       fox.update({
         delta: step,
         speed: mealStep ? mealStep.speed : player.speed,
@@ -290,8 +290,7 @@ export function createAn(context) {
       hud?.setNpcName(null);
       hud?.setDialogue(null);
       easterEgg?.dispose?.();
-      portal?.dispose();
-      ruinThrone.dispose();
+      ruinThrone?.dispose();
       disposeScene(scene);
     },
   };

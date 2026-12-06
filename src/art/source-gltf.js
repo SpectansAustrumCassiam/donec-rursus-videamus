@@ -296,6 +296,9 @@ export function collectSceneTextures(root) {
     if (value?.isTexture && value.image && !value.isRenderTargetTexture) textures.add(value);
   };
   root?.traverse?.((object) => {
+    if (Array.isArray(object.userData?.extraTextures)) {
+      for (const tex of object.userData.extraTextures) collect(tex);
+    }
     const materials = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of materials) {
       if (!material) continue;
