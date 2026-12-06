@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createAsyncLoad, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
+import { createAsyncLoad, fetchGltf, originalModels, fetchTexture } from './source-gltf.js';
 import { makeWinterMapleRoots } from './winter-maple-roots.js';
 
 const MAPLE_X = 3.25;
@@ -224,10 +224,10 @@ export function addWinterHeroMaple(scene, ground, isOnGround = (x, z) => ground(
   let resolveReady;
   const ready = new Promise((resolve) => { resolveReady = resolve; });
   const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
-    const atlasUrl = assets + 'textures/winter/maple-atlas.webp' + (isRetry ? `?retry=${Date.now()}` : '');
+    const atlasUrl = assets + 'textures/winter/maple-atlas.webp';
     const [gltf, atlas] = await Promise.all([
       fetchGltf({ ...originalModels.potatoTree, label: '红枫树' }, { refresh: isRetry, loader: new GLTFLoader() }),
-      withTimeout(new T.TextureLoader().loadAsync(atlasUrl), '红枫树叶贴图'),
+      fetchTexture(atlasUrl, '红枫树叶贴图', { refresh: isRetry }),
     ]);
     if (isCancelled() || !root.parent) {
       atlas.dispose();

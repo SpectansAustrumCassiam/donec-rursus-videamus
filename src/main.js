@@ -17,6 +17,8 @@ import { createCupJourney } from './cup-journey.js';
 import { createAmbience } from './art/ambience.js';
 import './style.css';
 import { boundMobileShadows, createLandscape } from './landscape.js';
+import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
+import { runDownloadGate } from './download-gate.js';
 
 const world = document.querySelector('#world');
 const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -123,35 +125,55 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const start = Object.hasOwn(manager.factories, requestedAct) ? requestedAct : cupJourney.resumeAct ?? 'island';
-manager.enter(start);
-if (landscape.mobile) boundMobileShadows(manager.current.scene);
-manager.phase = 'in'; manager.opacity = 1;
 let previous, time = 0;
-let frames = 0, fpsStart = performance.now(), sampledAct = manager.currentId;
-renderer.setAnimationLoop((now) => {
-  if (document.hidden || landscape.blocked) {
-    audio.stop();
-    previous = undefined;
-    return;
+let frames = 0, fpsStart = performance.now(), sampledAct = null;
+let started = false;
+
+function startGame() {
+  if (started) return;
+  started = true;
+  manager.enter(start);
+  if (landscape.mobile) boundMobileShadows(manager.current.scene);
+  manager.phase = 'in'; manager.opacity = 1;
+  sampledAct = manager.currentId;
+  fpsStart = performance.now();
+  renderer.setAnimationLoop((now) => {
+    if (document.hidden || landscape.blocked) {
+      audio.stop();
+      previous = undefined;
+      return;
+    }
+    const frameTime = previous === undefined ? 0 : now - previous;
+    const delta = Math.min(frameTime / 1000, 0.06);
+    previous = now;
+    time += delta;
+    manager.update(delta, true, frameTime / 1000);
+    audio.update(manager.currentId, player.position, 1 - Number(hud.veil.style.opacity || 0));
+    if (sampledAct !== manager.currentId) {
+      sampledAct = manager.currentId;
+      resolution.startAct();
+      if (landscape.mobile) boundMobileShadows(manager.current.scene);
+    } else if (frameTime && manager.phase === 'idle') resolution.sample(frameTime);
+    if (manager.current.renderReady !== false) post.render(manager.current.scene, shotCamera ?? camera, manager.current.look, time);
+    frames++;
+  });
+  if (shot?.length === 4 && shot.every(Number.isFinite)) {
+    const [x, z, yaw, pitch] = shot;
+    setTimeout(() => { player.position.set(x, player.ground(x, z), z); player.shot.yaw = yaw; player.shot.pitch = pitch; }, 3000);
   }
-  const frameTime = previous === undefined ? 0 : now - previous;
-  const delta = Math.min(frameTime / 1000, 0.06);
-  previous = now;
-  time += delta;
-  manager.update(delta, true, frameTime / 1000);
-  audio.update(manager.currentId, player.position, 1 - Number(hud.veil.style.opacity || 0));
-  if (sampledAct !== manager.currentId) {
-    sampledAct = manager.currentId;
-    resolution.startAct();
-    if (landscape.mobile) boundMobileShadows(manager.current.scene);
-  } else if (frameTime && manager.phase === 'idle') resolution.sample(frameTime);
-  if (manager.current.renderReady !== false) post.render(manager.current.scene, shotCamera ?? camera, manager.current.look, time);
-  frames++;
-});
-window.__csya = { ready: true, manager, player, camera, renderer };
-if (shot?.length === 4 && shot.every(Number.isFinite)) {
-  const [x, z, yaw, pitch] = shot;
-  setTimeout(() => { player.position.set(x, player.ground(x, z), z); player.shot.yaw = yaw; player.shot.pitch = pitch; }, 3000);
 }
+
+window.__csya = {
+  ready: true,
+  manager,
+  player,
+  camera,
+  renderer,
+  assetCacheName: ASSET_CACHE_NAME,
+  clearGameAssetCache,
+  get started() { return started; },
+};
 window.__csya.fps = () => { const f = frames / ((performance.now() - fpsStart) / 1000); frames = 0; fpsStart = performance.now(); return f; };
 renderer.info.autoReset = true;
+
+void runDownloadGate({ onReady: startGame });

@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { createIslandWalkingSurface } from './island-walking-surface.js';
+import { fetchTexture } from './source-gltf.js';
 
 const width = .54;
 const length = 1.08;
@@ -230,7 +231,6 @@ function triangleHeight(x, z, surface, heights) {
 
 export function addIslandReliefs(scene, ridge, noise, sun) {
   const ground = createIslandWalkingSurface(scene, ridge);
-  const loader = new T.ImageLoader();
   const group = new T.Group();
   group.name = '石径边的四块狐狸浅浮雕';
   scene.add(group);
@@ -260,8 +260,11 @@ export function addIslandReliefs(scene, ridge, noise, sun) {
     group.add(slab);
 
     const entry = { surface, heights: null };
-    loader.load(import.meta.env.BASE_URL + 'textures/island-reliefs/' + placement.motif + '-height.png', image => {
-      if (!group.parent) return;
+    const url = import.meta.env.BASE_URL + 'textures/island-reliefs/' + placement.motif + '-height.png';
+    fetchTexture(url, '浮雕贴图').then((loaded) => {
+      const image = loaded.image;
+      loaded.dispose();
+      if (!group.parent || !image) return;
       const maps = reliefMaps(image, placement, sun);
       entry.heights = maps.heights;
       stone.displacementMap = maps.displacement;
@@ -273,7 +276,7 @@ export function addIslandReliefs(scene, ridge, noise, sun) {
       depth.displacementMap = maps.displacement;
       depth.displacementScale = reliefDepth;
       depth.needsUpdate = true;
-    });
+    }).catch((error) => console.warn('浮雕贴图加载失败', error));
     return entry;
   });
 

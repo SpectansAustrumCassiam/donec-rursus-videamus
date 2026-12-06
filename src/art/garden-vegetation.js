@@ -5,7 +5,7 @@ import { createBamboo } from './long-wind/world/bamboo.js';
 import { G } from './long-wind/core/globals.js';
 import { updateWind } from './long-wind/core/wind.js';
 import { randomSource } from './garden-geometry.js';
-import { createAsyncLoad, withTimeout } from './source-gltf.js';
+import { createAsyncLoad, fetchTexture } from './source-gltf.js';
 
 const specimenTrees = [
   [3.7,19.9,6.8], [14.25,19.9,6.3], [1,24.8,5.75], [17.5,23.7,7.2], [23.5,20.1,6.65],
@@ -21,11 +21,15 @@ const outerBeds = [
 ];
 
 async function treeTextures(renderer, isRetry = false) {
-  const loader = new T.TextureLoader();
   const path = import.meta.env.BASE_URL + 'textures/ez-tree/';
   const files = ['oak.png','ash.png','bark-color.jpg','bark-normal.jpg','bark-roughness.jpg'];
-  const suffix = isRetry ? `?retry=${Date.now()}` : '';
-  const maps = await Promise.all(files.map(file => withTimeout(loader.loadAsync(path + file + suffix), `园林植被贴图(${file})`)));
+  const results = await Promise.allSettled(files.map(file => fetchTexture(path + file, `园林植被贴图(${file})`, { refresh: isRetry })));
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) {
+    for (const result of results) if (result.status === 'fulfilled') result.value.dispose();
+    throw failed.reason;
+  }
+  const maps = results.map(result => result.value);
   for (const [index, texture] of maps.entries()) {
     texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
     if (index <= 2) texture.colorSpace = T.SRGBColorSpace;

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { disposeScene } from '../act-manager.js';
-import { createAsyncLoad, cullRigidMeshesAfterFirstDraw, fetchGltf, originalModels, withTimeout } from './source-gltf.js';
+import { createAsyncLoad, cullRigidMeshesAfterFirstDraw, fetchExternalGltf, fetchGltf, originalModels } from './source-gltf.js';
 
 const PACK = 'imperial-garden/';
 const FILES = {
@@ -275,62 +275,7 @@ export function createGardenBuildings(scene, { cameraObstacles, obstacles, groun
     const results = await Promise.allSettled(files.map(([key, path]) => {
       if (path.endsWith('.gltf')) {
         const url = base + path.split('/').map(encodeURIComponent).join('/');
-        const attemptToken = isRetry ? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` : null;
-        let stale = false;
-        let gltfResult = null;
-        const loadExternalGltf = new Promise((resolve, reject) => {
-          let settled = false;
-          const failedUrls = [];
-          const manager = new T.LoadingManager();
-          if (attemptToken) {
-            manager.setURLModifier((resourceUrl) => {
-              if (/^(?:data|blob):/i.test(resourceUrl)) return resourceUrl;
-              const sep = resourceUrl.includes('?') ? '&' : '?';
-              return `${resourceUrl}${sep}retry=${attemptToken}`;
-            });
-          }
-          manager.onError = (badUrl) => { failedUrls.push(badUrl); };
-          manager.onLoad = () => {
-            if (settled || stale) {
-              if (gltfResult?.scene) disposeScene(gltfResult.scene);
-              gltfResult = null;
-              return;
-            }
-            settled = true;
-            if (failedUrls.length) {
-              if (gltfResult?.scene) disposeScene(gltfResult.scene);
-              gltfResult = null;
-              reject(new Error(`吊灯外部资源加载失败: ${failedUrls.join(', ')}`));
-            } else if (gltfResult) {
-              resolve(gltfResult);
-            } else {
-              reject(new Error('吊灯模型未返回结果'));
-            }
-          };
-          const loader = new GLTFLoader(manager);
-          loader.load(
-            url,
-            (gltf) => {
-              if (settled || stale || disposed || isCancelled()) {
-                disposeScene(gltf.scene);
-                return;
-              }
-              gltfResult = gltf;
-            },
-            undefined,
-            (err) => {
-              if (settled || stale) return;
-              settled = true;
-              reject(err instanceof Error ? err : new Error('吊灯模型加载失败'));
-            },
-          );
-        });
-        return withTimeout(loadExternalGltf, '园林吊灯').catch((error) => {
-          stale = true;
-          if (gltfResult?.scene) disposeScene(gltfResult.scene);
-          gltfResult = null;
-          throw error;
-        });
+        return fetchExternalGltf(url, '园林吊灯', { refresh: isRetry });
       }
       const asset = key === 'maple'
         ? { ...originalModels.potatoTree, label: '园林红枫' }

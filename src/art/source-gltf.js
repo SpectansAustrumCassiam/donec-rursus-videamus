@@ -1,5 +1,6 @@
-import { Texture, TextureLoader } from 'three';
+import { LoadingManager, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { readCachedAsset, writeCachedAsset } from '../asset-cache.js';
 
 // Keep the original first draw for GPU warm-up. Afterward Three can skip
 // rigid meshes outside each camera's view (main, reflection, or shadow).
@@ -27,8 +28,8 @@ export const originalModels = Object.freeze({
 
 const pending = new Map();
 const timeoutConfig = {
-  responseMs: 20000,
-  stallMs: 15000,
+  responseMs: 45000,
+  stallMs: 30000,
 };
 
 export function setModelTimeouts({ responseMs, stallMs } = {}) {
@@ -46,109 +47,139 @@ export function withTimeout(promise, label = '资源', ms = timeoutConfig.respon
   ]).finally(() => clearTimeout(timer));
 }
 
-async function readResponseWithStallTimeout(response, name, controller) {
-  if (!response.body?.getReader) {
-    let timer;
-    try {
-      return await Promise.race([
-        response.arrayBuffer(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error(`${name}: 下载超时`));
-          }, timeoutConfig.stallMs);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+// Network deadlines measure lack of progress, not the total transfer time.
+async function readResponse(response, label, controller, onProgress = null) {
+  const body = response.body;
+  const length = Number(response.headers.get('content-length'));
+  const encoding = response.headers.get('content-encoding');
+  const expectedLength = (!encoding || encoding === 'identity') &&
+    length > 0 && length <= 128 * 1024 * 1024 && Number.isInteger(length) ? length : 0;
+
+  if (!body?.getReader) {
+    const buffer = await withTimeout(response.arrayBuffer(), label, timeoutConfig.stallMs)
+      .catch(error => { controller.abort(); throw error; });
+    onProgress?.(buffer.byteLength, Math.max(expectedLength, buffer.byteLength));
+    return buffer;
   }
 
-  const reader = response.body.getReader();
-  const contentLength = Number(response.headers?.get?.('content-length'));
-  let preallocated = Number.isFinite(contentLength) && contentLength > 0 ? new Uint8Array(contentLength) : null;
-  let chunks = preallocated ? null : [];
-  let total = 0;
-  let timer;
-  const resetStallTimer = (onTimeout) => {
-    clearTimeout(timer);
-    timer = setTimeout(onTimeout, timeoutConfig.stallMs);
-  };
-
+  const reader = body.getReader();
+  let size = 0;
+  const chunks = [];
+  let buffer = expectedLength ? new Uint8Array(expectedLength) : null;
   try {
     while (true) {
-      const readResult = await new Promise((resolve, reject) => {
-        resetStallTimer(() => {
-          controller.abort();
-          reader.cancel().catch(() => {});
-          reject(new Error(`${name}: 下载中断或无响应`));
-        });
-        reader.read().then(resolve, reject);
-      });
-      if (readResult.done) break;
-      const chunk = readResult.value;
-      if (!chunk?.byteLength) continue;
-      if (preallocated) {
-        if (total + chunk.byteLength <= preallocated.byteLength) {
-          preallocated.set(chunk, total);
-          total += chunk.byteLength;
-        } else {
-          // 响应实际字节超过 Content-Length 时平滑回退到分片模式
-          chunks = [preallocated.subarray(0, total), chunk];
-          total += chunk.byteLength;
-          preallocated = null;
-        }
+      const { done, value } = await withTimeout(reader.read(), label, timeoutConfig.stallMs);
+      if (done) break;
+      if (!value?.byteLength) continue;
+      if (buffer && size + value.byteLength <= buffer.byteLength) {
+        buffer.set(value, size);
       } else {
-        chunks.push(chunk);
-        total += chunk.byteLength;
+        if (buffer) chunks.push(buffer.subarray(0, size));
+        buffer = null;
+        chunks.push(value);
       }
+      size += value.byteLength;
+      onProgress?.(size, Math.max(expectedLength, size));
     }
+  } catch (error) {
+    controller.abort();
+    reader.cancel().catch(() => {});
+    throw error;
   } finally {
-    clearTimeout(timer);
+    reader.releaseLock();
   }
 
-  if (preallocated) {
-    return total === preallocated.byteLength
-      ? preallocated.buffer
-      : preallocated.buffer.slice(0, total);
-  }
-  if (chunks.length === 1 && chunks[0].byteOffset === 0 && chunks[0].byteLength === chunks[0].buffer.byteLength) {
-    return chunks[0].buffer;
-  }
-  const out = new Uint8Array(total);
+  if (buffer) return size === buffer.byteLength ? buffer.buffer : buffer.buffer.slice(0, size);
+  if (chunks.length === 1 && chunks[0].byteLength === chunks[0].buffer.byteLength) return chunks[0].buffer;
+  const bytes = new Uint8Array(size);
   let offset = 0;
-  for (let i = 0; i < chunks.length; i++) {
-    out.set(chunks[i], offset);
-    offset += chunks[i].byteLength;
-    chunks[i] = null;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes.buffer;
+}
+
+export async function fetchAsset(url, label, {
+  refresh = false,
+  asBlob = false,
+  onProgress = null,
+  storeInCache = true,
+} = {}) {
+  if (!refresh) {
+    const cached = await readCachedAsset(url, { asBlob });
+    if (cached) {
+      const size = asBlob ? cached.size : cached.byteLength;
+      onProgress?.(size, size);
+      return cached;
+    }
   }
-  return out.buffer;
+
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    try {
+      const fresh = refresh || attempt > 0;
+      const requestUrl = fresh ? url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now() : url;
+      const response = await withTimeout(
+        fetch(requestUrl, { cache: fresh ? 'reload' : 'default', signal: controller.signal }), label,
+      );
+      if (!response.ok) {
+        const error = new Error(`${label}: HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      const contentType = response.headers.get('content-type') || '';
+      const buffer = await readResponse(response, label, controller, onProgress);
+      if (storeInCache) {
+        await writeCachedAsset(url, buffer, contentType);
+      }
+      return asBlob ? new Blob([buffer], { type: contentType }) : buffer;
+    } catch (error) {
+      controller.abort();
+      const transient = !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+      if (attempt || !transient) throw error;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+  }
+}
+
+export async function fetchExternalGltf(url, label, { refresh = false } = {}) {
+  const data = await fetchAsset(url, label, { refresh });
+  const json = JSON.parse(new TextDecoder().decode(data));
+  const base = new URL(url, document.baseURI);
+  const references = [...new Set([...(json.buffers ?? []), ...(json.images ?? [])]
+    .map(item => item.uri).filter(uri => uri && !uri.startsWith('data:')))];
+  const assets = await Promise.all(references.map(async uri => {
+    const full = new URL(uri, base).href;
+    const blob = await fetchAsset(full, `${label}（${uri}）`, { refresh, asBlob: true });
+    return [full, blob];
+  }));
+  const objects = new Map(assets.map(([href, blob]) => [href, URL.createObjectURL(blob)]));
+  const manager = new LoadingManager();
+  manager.setURLModifier(path => objects.get(path) ?? path);
+  try {
+    return await new GLTFLoader(manager).parseAsync(data, new URL('.', base).href);
+  } finally {
+    for (const object of objects.values()) URL.revokeObjectURL(object);
+  }
+}
+
+export async function fetchTexture(url, label, { refresh = false } = {}) {
+  if (globalThis.location?.protocol === 'file:') {
+    return new TextureLoader().loadAsync(url);
+  }
+  const blob = await fetchAsset(url, label, { refresh, asBlob: true });
+  const reference = URL.createObjectURL(blob);
+  try {
+    // Use the same Three.js ImageLoader and texture settings as before.
+    return await new TextureLoader().loadAsync(reference);
+  } finally {
+    URL.revokeObjectURL(reference);
+  }
 }
 
 function download(name, refresh = false) {
   const encoded = name.split('/').map(encodeURIComponent).join('/');
-  const url = import.meta.env.BASE_URL + 'models/' + encoded;
+  const url = (import.meta.env?.BASE_URL ?? '/') + 'models/' + encoded;
   if (refresh || !pending.has(name)) {
-    const controller = new AbortController();
-    const request = (async () => {
-      let responseTimer;
-      let response;
-      try {
-        response = await Promise.race([
-          fetch(url, { cache: refresh ? 'reload' : 'default', signal: controller.signal }),
-          new Promise((_, reject) => {
-            responseTimer = setTimeout(() => {
-              controller.abort();
-              reject(new Error(`${name}: 请求无响应超时`));
-            }, timeoutConfig.responseMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(responseTimer);
-      }
-      if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
-      return readResponseWithStallTimeout(response, name, controller);
-    })();
+    const request = fetchAsset(url, name, { refresh });
     request.catch(() => {
       if (pending.get(name) === request) pending.delete(name);
     });
@@ -158,12 +189,12 @@ function download(name, refresh = false) {
 }
 
 export function preloadModel(asset) {
-  const name = import.meta.env.DEV || !asset.mirror ? asset.original : asset.mirror;
+  const name = import.meta.env?.DEV || !asset.mirror ? asset.original : asset.mirror;
   download(name).catch(() => {});
 }
 
 export async function fetchGltf(asset, { refresh = false, loader = new GLTFLoader() } = {}) {
-  const names = import.meta.env.DEV || !asset.mirror ? [asset.original] : [asset.mirror, asset.original];
+  const names = import.meta.env?.DEV || !asset.mirror ? [asset.original] : [asset.mirror, asset.original];
   let lastError;
   for (const name of names) {
     const request = download(name, refresh);
@@ -246,31 +277,7 @@ export function loadTrackedTexture(url, label, configure = null) {
   const texture = new Texture();
   configure?.(texture);
   const load = createAsyncLoad(async ({ isRetry, isCancelled }) => {
-    const requestUrl = isRetry ? `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}` : url;
-    const loaded = await new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(`${label}: 贴图加载超时`));
-      }, timeoutConfig.responseMs);
-      new TextureLoader().load(
-        requestUrl,
-        (tex) => {
-          if (settled) { tex.dispose(); return; }
-          settled = true;
-          clearTimeout(timer);
-          resolve(tex);
-        },
-        undefined,
-        (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(err instanceof Error ? err : new Error(`${label}: 贴图加载失败`));
-        },
-      );
-    });
+    const loaded = await fetchTexture(url, label, { refresh: isRetry });
     if (isCancelled()) {
       loaded.dispose();
       return;

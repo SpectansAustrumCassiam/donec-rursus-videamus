@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { loadTrackedTexture } from './source-gltf.js';
 
 // Sakura Fantasy cedar/black pine: branchlets extend in a spiral and photo
 // sprays roll around the supporting branch. The scans in the atlas are CC0.
@@ -78,9 +79,11 @@ function addSnow(material, amount, leaf) {
 }
 
 export function addWinterConifers(scene, ground) {
-  const atlas = new T.TextureLoader().load(import.meta.env.BASE_URL + 'textures/winter/conifer-atlas.webp');
-  atlas.colorSpace = T.SRGBColorSpace;
-  atlas.anisotropy = 4;
+  const { texture: atlas } = loadTrackedTexture(
+    import.meta.env.BASE_URL + 'textures/winter/conifer-atlas.webp',
+    '雪松贴图',
+    (tex) => { tex.colorSpace = T.SRGBColorSpace; tex.anisotropy = 4; },
+  );
   const needles = new T.MeshStandardMaterial({ map: atlas, alphaTest: .42, roughness: .89, color: 0x809591,
     vertexColors: true, side: T.DoubleSide, alphaToCoverage: true });
   const bark = new T.MeshStandardMaterial({ color: 0x5a5a57, roughness: .95 });

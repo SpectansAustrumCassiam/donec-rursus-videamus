@@ -303,3 +303,87 @@ button:disabled { cursor: wait; opacity: .62; }
   border-radius: .35em;
 }
 #scene-loading button:not([hidden]) { display: block; }
+
+#download-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: max(1rem, env(safe-area-inset-top)) max(1.2rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1.2rem, env(safe-area-inset-left));
+  background: radial-gradient(circle at 50% 42%, #1d181a 0%, #0d0a0c 72%, #070607 100%);
+  color: var(--paper);
+}
+.download-gate-card {
+  width: min(92vw, 31rem);
+  padding: clamp(1.2rem, 3.2vh, 2.2rem) clamp(1.2rem, 3.5vw, 2rem);
+  border-radius: 12px;
+  border: 1px solid #f3e4d02e;
+  background: #141012d9;
+  box-shadow: 0 18px 48px #00000099;
+  text-align: center;
+  display: grid;
+  gap: .75rem;
+}
+.download-gate-title {
+  margin: 0;
+  font: italic 400 clamp(1.45rem, 3.8vw, 2.25rem)/1.15 Baskerville, "Iowan Old Style", Georgia, serif;
+  letter-spacing: .01em;
+  color: #fff6e6;
+}
+.download-gate-notice {
+  margin: 0;
+  font: 400 clamp(.86rem, 2.1vw, .98rem)/1.6 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  color: #f4e6d2e6;
+  letter-spacing: .05em;
+}
+.download-gate-status {
+  margin: .1rem 0 0;
+  font: 400 .84rem/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #e6d6c2d6;
+}
+.download-gate-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #ffffff1a;
+  overflow: hidden;
+}
+.download-gate-progress-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #d7b28a, #fff0d6);
+  transition: width .12s linear;
+}
+.download-gate-detail, .download-gate-note {
+  margin: 0;
+  font: 400 .78rem/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #d6c5b3b8;
+  min-height: 1.15em;
+}
+.download-gate-note {
+  color: #f3c892d9;
+}
+.download-gate-actions {
+  display: flex;
+  justify-content: center;
+  gap: .75rem;
+  margin-top: .25rem;
+}
+#download-start, #download-retry {
+  min-height: 44px;
+  padding: .62em 1.5em;
+  border-radius: 8px;
+  border: 1px solid #e6cfa985;
+  background: #2b2326;
+  color: #fff6e6;
+  font: 400 .95rem/1.2 "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  letter-spacing: .12em;
+  transition: background .16s ease-out, transform .12s ease-out;
+}
+#download-start:hover, #download-retry:hover { background: #3a2f33; }
+#download-start:active, #download-retry:active { transform: scale(.98); }
+@media (max-height: 440px) {
+  .download-gate-card { gap: .45rem; padding: .95rem 1.35rem; }
+}

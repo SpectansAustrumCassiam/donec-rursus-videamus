@@ -1,0 +1,248 @@
+export const ASSET_CACHE_PREFIX = 'drv-game-assets-';
+export const ASSET_CACHE_VERSION = 'v1-9227075';
+export const ASSET_CACHE_NAME = `${ASSET_CACHE_PREFIX}${ASSET_CACHE_VERSION}`;
+
+// Mirror mapping for the four hero original models in production builds.
+const MODEL_MIRRORS = Object.freeze({
+  'models/狐狸.glb': 'models/fox.glb',
+  'models/程野model.glb': 'models/chengye-seated.glb',
+  'models/江岸 model.glb': 'models/jiangan-standing.glb',
+  'models/红枫树.glb': 'models/an-potato-tree.glb',
+});
+
+// Exact manifest of original assets used across all acts (bytes from public/).
+const RAW_MANIFEST = Object.freeze([
+  { path: 'models/狐狸.glb', label: '狐狸', bytes: 15534792 },
+  { path: 'models/程野model.glb', label: '程野', bytes: 8869996 },
+  { path: 'models/江岸 model.glb', label: '江岸', bytes: 12572308 },
+  { path: 'models/红枫树.glb', label: '红枫树', bytes: 12483100 },
+  { path: 'models/龙椅.glb', label: '龙椅', bytes: 54990720 },
+  { path: 'models/麻辣烫red.glb', label: '红色麻辣烫', bytes: 2350484 },
+  { path: 'models/麻辣烫blue.glb', label: '蓝色麻辣烫', bytes: 2350344 },
+  { path: 'models/麻辣烫purple.glb', label: '紫色麻辣烫', bytes: 2349592 },
+  { path: 'models/silver-fish.glb', label: '银鱼', bytes: 1004108 },
+  { path: 'models/rock_moss_set_02.glb', label: '苔石', bytes: 1464720 },
+  { path: 'models/破损老屋.glb', label: '老屋', bytes: 11681760 },
+  { path: 'models/工具箱.glb', label: '工具箱', bytes: 1425836 },
+  { path: 'models/木船.glb', label: '木船', bytes: 9262164 },
+  { path: 'models/chinese moon gate 3d model.glb', label: '拱门', bytes: 10431568 },
+  { path: 'models/chinese pavilion 3d model.glb', label: '凉亭', bytes: 11251524 },
+  { path: 'models/石墩子.glb', label: '石墩', bytes: 9859228 },
+  { path: 'models/绿色按钮.glb', label: '绿色按钮', bytes: 73712 },
+  { path: 'models/钢蛋.glb', label: '钢蛋', bytes: 1153448 },
+  { path: 'models/chinese_chandelier_4k.gltf', label: '园林吊灯', bytes: 2824 },
+  { path: 'models/chinese_chandelier.bin', label: '园林吊灯数据', bytes: 293368 },
+  { path: 'models/textures/chinese_chandelier_diff_4k.jpg', label: '吊灯贴图', bytes: 6470691 },
+  { path: 'models/textures/chinese_chandelier_nor_gl_4k.jpg', label: '吊灯法线', bytes: 8168730 },
+  { path: 'models/textures/chinese_chandelier_arm_4k.jpg', label: '吊灯材质', bytes: 7745563 },
+  { path: 'models/imperial-garden/wall-straight.glb', label: '园墙', bytes: 11224 },
+  { path: 'models/imperial-garden/wall-corner.glb', label: '墙角', bytes: 28976 },
+  { path: 'models/imperial-garden/walkway-bay.glb', label: '长廊', bytes: 74356 },
+  { path: 'models/imperial-garden/walkway-corner.glb', label: '廊角', bytes: 73736 },
+  { path: 'models/imperial-garden/bench.glb', label: '长凳', bytes: 10772 },
+  { path: 'models/imperial-garden/roof-hip.glb', label: '屋顶', bytes: 15144 },
+  { path: 'textures/island-reliefs/alert-height.png', label: '浮雕贴图', bytes: 7513 },
+  { path: 'textures/island-reliefs/curled-height.png', label: '浮雕贴图', bytes: 5044 },
+  { path: 'textures/island-reliefs/seated-height.png', label: '浮雕贴图', bytes: 10718 },
+  { path: 'textures/island-reliefs/walking-height.png', label: '浮雕贴图', bytes: 4607 },
+  { path: 'textures/winter/conifer-atlas.webp', label: '雪松贴图', bytes: 486392 },
+  { path: 'textures/winter/maple-atlas.webp', label: '红枫叶贴图', bytes: 507964 },
+  { path: 'textures/winter/snow02-diff.jpg', label: '雪地贴图', bytes: 325497 },
+  { path: 'textures/winter/snow02-normal.jpg', label: '雪地法线', bytes: 1081858 },
+  { path: 'textures/ez-tree/ash.png', label: '园林树叶', bytes: 181423 },
+  { path: 'textures/ez-tree/bark-color.jpg', label: '树皮贴图', bytes: 831490 },
+  { path: 'textures/ez-tree/bark-normal.jpg', label: '树皮法线', bytes: 1270807 },
+  { path: 'textures/ez-tree/bark-roughness.jpg', label: '树皮粗糙度', bytes: 397062 },
+  { path: 'textures/ez-tree/oak.png', label: '园林树叶', bytes: 238115 },
+  { path: 'textures/garden-wet/mossy_cobblestone_diff_2k.jpg', label: '苔石贴图', bytes: 4620918 },
+  { path: 'textures/garden-wet/mossy_cobblestone_nor_gl_2k.jpg', label: '苔石法线', bytes: 4134638 },
+  { path: 'textures/garden-wet/mossy_cobblestone_rough_2k.jpg', label: '苔石粗糙度', bytes: 2441706 },
+  { path: 'textures/garden-wet/seaworn_stone_tiles_diff_2k.jpg', label: '岸石贴图', bytes: 2669694 },
+  { path: 'textures/garden-wet/seaworn_stone_tiles_nor_gl_2k.jpg', label: '岸石法线', bytes: 3623905 },
+  { path: 'textures/garden-wet/seaworn_stone_tiles_rough_2k.jpg', label: '岸石粗糙度', bytes: 1527862 },
+  { path: 'textures/garden-wet/slate_floor_diff_4k.jpg', label: '青石桥贴图', bytes: 12459940 },
+  { path: 'textures/garden-wet/slate_floor_nor_gl_4k.jpg', label: '青石桥法线', bytes: 14579930 },
+  { path: 'textures/garden-wet/slate_floor_rough_4k.jpg', label: '青石桥粗糙度', bytes: 13584422 },
+  { path: 'textures/garden-wet/stone_pavers_diff_2k.jpg', label: '石径贴图', bytes: 3202551 },
+  { path: 'textures/garden-wet/stone_pavers_nor_gl_2k.jpg', label: '石径法线', bytes: 3401048 },
+  { path: 'textures/garden-wet/stone_pavers_rough_2k.jpg', label: '石径粗糙度', bytes: 1709287 },
+  { path: 'fonts/story-guange.woff2', label: '信纸字体', bytes: 134272 },
+]);
+
+const memoryFallback = new Map();
+let storageDegraded = false;
+let cachePromise = null;
+let cleanedOldCaches = false;
+
+export function isCacheStorageSupported() {
+  try {
+    return typeof globalThis.caches?.open === 'function' && typeof globalThis.caches?.delete === 'function';
+  } catch {
+    return false;
+  }
+}
+
+export function isStorageDegraded() {
+  return storageDegraded || !isCacheStorageSupported();
+}
+
+export function canonicalAssetUrl(url) {
+  const base = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
+  try {
+    const parsed = new URL(url, base);
+    parsed.searchParams.delete('retry');
+    return parsed.href;
+  } catch {
+    return String(url).replace(/([?&])retry=[^&]*&?/g, '$1').replace(/[?&]$/, '');
+  }
+}
+
+function encodeAssetPath(path) {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+export function getGameAssetManifest({
+  base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/',
+  isDev = Boolean(typeof import.meta !== 'undefined' && import.meta.env?.DEV),
+} = {}) {
+  const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
+  return RAW_MANIFEST.map((item) => {
+    const resolvedPath = !isDev && MODEL_MIRRORS[item.path] ? MODEL_MIRRORS[item.path] : item.path;
+    const relative = base + encodeAssetPath(resolvedPath);
+    const url = canonicalAssetUrl(new URL(relative, originBase).href);
+    return { path: resolvedPath, url, label: item.label, bytes: item.bytes };
+  });
+}
+
+async function openDedicatedCache() {
+  if (!isCacheStorageSupported() || storageDegraded) return null;
+  if (!cachePromise) {
+    cachePromise = globalThis.caches.open(ASSET_CACHE_NAME).catch((error) => {
+      console.warn('专用资源缓存不可用，将使用临时内存回退', error);
+      storageDegraded = true;
+      cachePromise = null;
+      return null;
+    });
+  }
+  const cache = await cachePromise;
+  if (cache && !cleanedOldCaches) {
+    cleanedOldCaches = true;
+    void cleanupObsoleteAssetCaches();
+  }
+  return cache;
+}
+
+export async function cleanupObsoleteAssetCaches() {
+  if (!isCacheStorageSupported()) return [];
+  try {
+    const keys = await globalThis.caches.keys();
+    const obsolete = keys.filter((key) => key.startsWith(ASSET_CACHE_PREFIX) && key !== ASSET_CACHE_NAME);
+    await Promise.all(obsolete.map((key) => globalThis.caches.delete(key).catch(() => false)));
+    return obsolete;
+  } catch {
+    return [];
+  }
+}
+
+export async function readCachedAsset(url, { asBlob = false } = {}) {
+  const key = canonicalAssetUrl(url);
+  if (memoryFallback.has(key)) {
+    const entry = memoryFallback.get(key);
+    return asBlob ? new Blob([entry.buffer], { type: entry.type }) : entry.buffer.slice(0);
+  }
+  const cache = await openDedicatedCache();
+  if (!cache) return null;
+  try {
+    const response = await cache.match(key);
+    if (!response || !response.ok) return null;
+    return asBlob ? await response.blob() : await response.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+export async function writeCachedAsset(url, data, contentType = '') {
+  const key = canonicalAssetUrl(url);
+  const bytes = data instanceof Blob ? await data.arrayBuffer() : data;
+  if (!(bytes instanceof ArrayBuffer)) return false;
+
+  const cache = await openDedicatedCache();
+  if (cache) {
+    try {
+      const headers = new Headers();
+      if (contentType) headers.set('content-type', contentType);
+      headers.set('content-length', String(bytes.byteLength));
+      await cache.put(key, new Response(bytes.slice(0), { status: 200, headers }));
+      return true;
+    } catch (error) {
+      console.warn('写入专用资源缓存失败，回退到临时内存缓存', error);
+      storageDegraded = true;
+    }
+  }
+
+  try {
+    memoryFallback.set(key, { buffer: bytes.slice(0), type: contentType });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function inspectCacheStatus(manifest = getGameAssetManifest()) {
+  const supported = isCacheStorageSupported();
+  const cachedSet = new Set();
+  for (const item of manifest) {
+    if (memoryFallback.has(item.url)) cachedSet.add(item.url);
+  }
+  const cache = await openDedicatedCache();
+  if (cache) {
+    try {
+      const requests = await cache.keys();
+      const existing = new Set(requests.map((req) => canonicalAssetUrl(req.url)));
+      for (const item of manifest) {
+        if (existing.has(item.url)) cachedSet.add(item.url);
+      }
+    } catch {
+      storageDegraded = true;
+    }
+  }
+  let cachedBytes = 0;
+  let totalBytes = 0;
+  for (const item of manifest) {
+    totalBytes += item.bytes;
+    if (cachedSet.has(item.url)) cachedBytes += item.bytes;
+  }
+  return {
+    supported,
+    degraded: isStorageDegraded(),
+    cachedSet,
+    cachedCount: cachedSet.size,
+    totalCount: manifest.length,
+    cachedBytes,
+    totalBytes,
+    complete: manifest.length > 0 && cachedSet.size === manifest.length,
+  };
+}
+
+// Clear ONLY this game's dedicated downloaded asset cache. Never touches save data (localStorage) or unrelated caches.
+export async function clearGameAssetCache() {
+  memoryFallback.clear();
+  cachePromise = null;
+  cleanedOldCaches = false;
+  const deleted = [];
+  if (!isCacheStorageSupported()) {
+    return { cleared: true, supported: false, deleted };
+  }
+  try {
+    const keys = await globalThis.caches.keys();
+    for (const key of keys) {
+      if (!key.startsWith(ASSET_CACHE_PREFIX)) continue;
+      const ok = await globalThis.caches.delete(key).catch(() => false);
+      if (ok) deleted.push(key);
+    }
+    return { cleared: true, supported: true, deleted };
+  } catch (error) {
+    console.warn('清理游戏资源缓存失败（已忽略，不阻塞游戏结束）', error);
+    return { cleared: false, supported: true, deleted };
+  }
+}
