@@ -637,7 +637,8 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
               }
             } else {
               if (modelsReady && throne?.getGpuError?.()) {
-                hud?.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
+                console.warn('[an-ruin-throne] throne GPU prepare failed', throne.getGpuError());
+                hud?.setSceneLoading('加载失败，请重试。', throne.retryGpu);
               }
               loadingThroneNotice = true;
             }

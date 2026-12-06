@@ -1,6 +1,7 @@
 import { LoadingManager, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { readCachedAsset, writeCachedAsset } from '../asset-cache.js';
+import { recordTiming } from '../perf-timing.js';
 
 // Keep the original first draw for GPU warm-up. Afterward Three can skip
 // rigid meshes outside each camera's view (main, reflection, or shadow).
@@ -104,8 +105,10 @@ export async function fetchAsset(url, label, {
   storeInCache = true,
 } = {}) {
   if (!refresh) {
+    const tCache = performance.now();
     const cached = await readCachedAsset(url, { asBlob });
     if (cached) {
+      recordTiming('cacheRead', label, performance.now() - tCache);
       const size = asBlob ? cached.size : cached.byteLength;
       onProgress?.(size, size);
       return cached;
@@ -200,7 +203,10 @@ export async function fetchGltf(asset, { refresh = false, loader = new GLTFLoade
     const request = download(name, refresh);
     try {
       const data = await request;
-      return await loader.parseAsync(data, loader.resourcePath);
+      const tDecode = performance.now();
+      const parsed = await loader.parseAsync(data, loader.resourcePath);
+      recordTiming('glbDecode', name, performance.now() - tDecode);
+      return parsed;
     } catch (error) {
       console.warn(`加载${asset.label}失败（${name}）`, error);
       lastError = error;
@@ -313,9 +319,11 @@ export function prepareModels(hud, models) {
   const list = typeof models === 'function' ? models() : models;
   const waiting = list.filter(({ load }) => !load.ready);
   const failed = waiting.filter(({ load }) => load.error);
-  const labels = [...new Set((failed.length ? failed : waiting).map(({ label }) => label))].join('、');
+  if (failed.length) {
+    console.warn('资源加载失败:', failed.map(({ label, load }) => `${label}: ${load.error?.message || load.error}`));
+  }
   hud?.setSceneLoading(
-    !waiting.length ? null : failed.length ? `${labels}加载失败。` : `正在加载${labels}…`,
+    !waiting.length ? null : failed.length ? '加载失败，请重试。' : '加载中…',
     failed.length ? () => failed.forEach(({ load }) => load.retry()) : null,
   );
   return !waiting.length;
@@ -328,21 +336,25 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
   let compiled = false;
   let gpuError = null;
   let wasContextLost = false;
+  let gateStart = null;
+  let gpuStart = null;
 
   function retryGpu() {
     gpuError = null;
     textures = null;
     textureIndex = 0;
     compiled = false;
+    gpuStart = null;
     for (const task of extraGpuTasks) task?.retry?.();
   }
 
   return function prepareRender() {
     if (done) return true;
+    if (gateStart === null) gateStart = performance.now();
     const modelsReady = prepareModels(hud, models);
     if (!modelsReady) return false;
     if (extraReady && !extraReady()) {
-      hud?.setSceneLoading('正在准备场景…', null);
+      hud?.setSceneLoading('加载中…', null);
       return false;
     }
     const contextLost = Boolean(renderer?.getContext?.()?.isContextLost?.());
@@ -351,7 +363,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
       textures = null;
       textureIndex = 0;
       compiled = false;
-      hud?.setSceneLoading('图形上下文已中断，等待恢复…', retryGpu);
+      hud?.setSceneLoading('加载中…', retryGpu);
       return false;
     }
     if (wasContextLost) {
@@ -359,20 +371,23 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
       retryGpu();
     }
     if (gpuError) {
-      hud?.setSceneLoading('画面准备失败。', retryGpu);
+      hud?.setSceneLoading('加载失败，请重试。', retryGpu);
       return false;
     }
+    if (gpuStart === null) gpuStart = performance.now();
     for (const task of extraGpuTasks) {
       if (!task) continue;
       if (task.getError?.()) {
-        hud?.setSceneLoading(`${task.label}画面准备失败。`, retryGpu);
+        console.warn('附加画面准备失败:', task.label, task.getError());
+        hud?.setSceneLoading('加载失败，请重试。', retryGpu);
         return false;
       }
       if (!task.prepare?.()) {
         if (task.getError?.()) {
-          hud?.setSceneLoading(`${task.label}画面准备失败。`, retryGpu);
+          console.warn('附加画面准备失败:', task.label, task.getError());
+          hud?.setSceneLoading('加载失败，请重试。', retryGpu);
         } else {
-          hud?.setSceneLoading(`正在准备${task.label}画面…`, null);
+          hud?.setSceneLoading('加载中…', null);
         }
         return false;
       }
@@ -382,7 +397,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
       textures = renderer ? collectSceneTextures(scene) : [];
     }
     if (renderer && textureIndex < textures.length) {
-      hud?.setSceneLoading('正在准备画面…', null);
+      hud?.setSceneLoading('加载中…', null);
       const start = performance.now();
       while (textureIndex < textures.length) {
         try {
@@ -390,7 +405,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
         } catch (error) {
           console.error('画面贴图准备失败', error);
           gpuError = error;
-          hud?.setSceneLoading('画面贴图准备失败。', retryGpu);
+          hud?.setSceneLoading('加载失败，请重试。', retryGpu);
           return false;
         }
         textureIndex++;
@@ -401,19 +416,24 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
       scene?.updateMatrixWorld(true);
       camera?.updateMatrixWorld?.(true);
       if (renderer && scene && camera) {
+        const tCompile = performance.now();
         try {
           renderer.compile(scene, camera);
         } catch (error) {
           console.error('画面着色器准备失败', error);
           gpuError = error;
-          hud?.setSceneLoading('画面着色器准备失败。', retryGpu);
+          hud?.setSceneLoading('加载失败，请重试。', retryGpu);
           return false;
         }
+        recordTiming('shaderCompile', scene?.name || 'scene', performance.now() - tCompile);
       }
       compiled = true;
       // 保持黑幕多渲染 1 帧，确保 GPU 已完成首帧绘制再淡入
       return false;
     }
+    const now = performance.now();
+    if (gpuStart !== null) recordTiming('gpuPrep', scene?.name || 'scene', now - gpuStart);
+    if (gateStart !== null) recordTiming('renderGate', scene?.name || 'scene', now - gateStart);
     textures = null;
     done = true;
     hud?.setSceneLoading(null);

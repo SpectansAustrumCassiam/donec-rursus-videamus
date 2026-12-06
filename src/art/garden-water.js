@@ -85,16 +85,16 @@ function makeSite(pond, flow) {
   return site;
 }
 
-export function createGardenWater(scene, { pond, renderer, reducedMotion = false, flow = 0 }) {
+export function createGardenWater(scene, { pond, renderer, reducedMotion = false, flow = 0, handheld = false }) {
   const site = makeSite(pond, flow);
   const ctx = getContext(scene, renderer);
-  // The enclosure wall separates the two water surfaces. Both mirrors stay
-  // available near the arch so an orbiting camera can look back through it.
+  // The enclosure wall separates the two water surfaces. Narrow the overlap
+  // around the arch so both mirrors rarely render in the same frame.
   ctx.reflection = {
     scale: flow ? .50 : .58,
-    maxSide: flow ? 1024 : 1344,
-    samples: 2,
-    canSee: (eye) => flow ? eye.z < GARDEN_EXIT_Z + 5 : eye.z > GARDEN_EXIT_Z - 5,
+    maxSide: handheld ? (flow ? 768 : 896) : (flow ? 1024 : 1344),
+    samples: handheld ? 0 : 2,
+    canSee: (eye) => flow ? eye.z < GARDEN_EXIT_Z + 1.5 : eye.z > GARDEN_EXIT_Z - 1.5,
   };
   site.mapTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const U = Object.assign(pondUniforms(site), {

@@ -1,11 +1,12 @@
 export function createResolutionBudget({ handheld = false, apply }) {
-  // 提升桌面端与移动端上限画质（桌面最高 4K/2.25x，手机最高 2.0x 视网膜清晰度），并按实时帧率智能稳帧
-  const maximumPixels = handheld ? 2_100_000 : 5_200_000;
+  // 保持主画面真清晰（iPhone 横屏 844×390 DPR=3 初始 2.0x -> 1688×780，下限 1.5x -> 1266×585，
+  // 绝不再降到 0.85x 的 717×332 / 480p 级糊画面）。
+  const maximumPixels = handheld ? 2_800_000 : 5_200_000;
   const maximumRatio = handheld ? 2.0 : 2.25;
   const maxDim = handheld ? 2560 : 3840;
-  const floorRatio = handheld ? 0.85 : 1.0;
+  const initialTarget = 2.0;
 
-  let width = 0, height = 0, ceiling = 1, ratio = 1;
+  let width = 0, height = 0, ceiling = 1, floorRatio = 1, ratio = 1;
   let frames = [], stableWindows = 0, slowWindows = 0, cooldown = 0;
 
   function reset() {
@@ -26,16 +27,30 @@ export function createResolutionBudget({ handheld = false, apply }) {
       if (w <= 0 || h <= 0) return;
       width = w;
       height = h;
-      ceiling = Math.min(deviceRatio, maximumRatio, maxDim / Math.max(w, h), Math.sqrt(maximumPixels / (w * h)));
-      ratio = Math.min(handheld ? 1.75 : 2.0, ceiling);
+      const dpr = Math.max(1, Number(deviceRatio) || 1);
+      ceiling = Math.min(dpr, maximumRatio, maxDim / Math.max(w, h), Math.sqrt(maximumPixels / (w * h)));
+      // 移动端高 DPR（如 iPhone DPR=2/3）将主画面下限锁在 1.5x（至少 ~1266×585），桌面锁在 1.0x
+      floorRatio = handheld ? Math.min(ceiling, Math.min(dpr, 1.5)) : Math.min(ceiling, 1.0);
+      ratio = Math.min(initialTarget, ceiling);
       reset();
       apply(width, height, ratio);
     },
     startAct() {
       reset();
-      useRatio(handheld ? 1.75 : 2.0);
+      useRatio(Math.min(initialTarget, ceiling));
     },
     reset,
+    getState() {
+      return {
+        width,
+        height,
+        ratio,
+        floorRatio,
+        ceiling,
+        drawingWidth: Math.round(width * ratio),
+        drawingHeight: Math.round(height * ratio),
+      };
+    },
     sample(interval) {
       if (!width || !Number.isFinite(interval) || interval <= 0 || interval > 1000) {
         reset();
@@ -50,14 +65,22 @@ export function createResolutionBudget({ handheld = false, apply }) {
       frames.sort((a, b) => a - b);
       const median = frames[23], p90 = frames[43];
       frames = [];
-      // 稳定接近满帧（< 17.8ms）时逐步升回满分辨率；持续掉帧（> 24ms）时平滑微调以稳住高帧率
-      stableWindows = median < 17.8 && p90 < 20.5 ? stableWindows + 1 : 0;
-      slowWindows = median > 24 || p90 > 31 ? slowWindows + 1 : 0;
-      const next = slowWindows >= 2 ? ratio - 0.14 : stableWindows >= 2 ? ratio + 0.18 : ratio;
+      // 移动端按 30fps+ 实机稳态阈值微调（避免 35-40fps 就一路降糊），桌面保持 60fps 阈值
+      const fastMed = handheld ? 25.0 : 17.8;
+      const fastP90 = handheld ? 30.0 : 20.5;
+      const slowMed = handheld ? 35.0 : 24.0;
+      const slowP90 = handheld ? 45.0 : 31.0;
+      stableWindows = median < fastMed && p90 < fastP90 ? stableWindows + 1 : 0;
+      slowWindows = median > slowMed || p90 > slowP90 ? slowWindows + 1 : 0;
+      const next = slowWindows >= 2
+        ? ratio - (handheld ? 0.10 : 0.14)
+        : stableWindows >= 2
+          ? ratio + (handheld ? 0.14 : 0.18)
+          : ratio;
       if (next === ratio) return;
       useRatio(next);
       stableWindows = slowWindows = 0;
-      cooldown = 1200;
+      cooldown = handheld ? 2000 : 1200;
     },
   };
 }

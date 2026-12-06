@@ -6,12 +6,9 @@ import {
   resetCacheWriteLimit,
 } from './asset-cache.js';
 import { fetchAsset } from './art/source-gltf.js';
+import { recordTiming } from './perf-timing.js';
 
 const DOWNLOAD_CONCURRENCY = 4;
-
-function formatMB(bytes) {
-  return (bytes / (1024 * 1024)).toFixed(1);
-}
 
 export async function runDownloadGate({
   onReady,
@@ -53,7 +50,6 @@ export async function runDownloadGate({
     failed: [],
     itemLoaded: new Map(),
     itemTotal: new Map(),
-    activeLabels: new Set(),
     storageLimited: !initialStatus.readAvailable || initialStatus.writeLimited,
   };
 
@@ -75,26 +71,26 @@ export async function runDownloadGate({
     return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: manifest.length };
   }
 
+  // 无剧透进度显示：不展示当前下载的模型/人物/场景名称，仅显示百分比与无剧透进度条
   function renderProgress(errorMessage = null, detailOverride = null) {
-    const { loaded, total, percent, doneCount, totalCount } = computeTotals();
+    const { percent } = computeTotals();
     if (progressBar) {
       progressBar.style.width = `${percent}%`;
       progressBar.setAttribute('aria-valuenow', String(percent));
     }
     if (errorMessage) {
       statusLine.textContent = errorMessage;
-      detailLine.textContent = detailOverride ?? `已完成 ${doneCount} / ${totalCount} 项（${formatMB(loaded)} / ${formatMB(total)} MB），点击下方按钮仅重试失败项`;
+      detailLine.textContent = detailOverride ?? '';
       return;
     }
     if (state.running) {
-      const labels = [...state.activeLabels].slice(0, 3).join('、');
-      statusLine.textContent = `正在下载游戏资源 ${percent}%（${doneCount} / ${totalCount} 项 · ${formatMB(loaded)} / ${formatMB(total)} MB）`;
-      detailLine.textContent = labels ? `当前下载：${labels}` : '正在准备资源…';
-    } else if (doneCount > 0) {
-      statusLine.textContent = `已缓存同版本资源 ${doneCount} / ${totalCount} 项（${formatMB(loaded)} / ${formatMB(total)} MB）`;
-      detailLine.textContent = '点击下载剩余游戏资源后自动进入游戏';
+      statusLine.textContent = `加载中… ${percent}%`;
+      detailLine.textContent = '';
+    } else if (state.cachedSet.size > 0) {
+      statusLine.textContent = `已完成 ${percent}%`;
+      detailLine.textContent = '';
     } else {
-      statusLine.textContent = `共 ${totalCount} 项原版资源（约 ${formatMB(total)} MB）`;
+      statusLine.textContent = '';
       detailLine.textContent = '';
     }
   }
@@ -103,7 +99,7 @@ export async function runDownloadGate({
     progressWrap.hidden = false;
   }
 
-  // 初始即不支持 Cache Storage 时：不把 253MB 塞进 JS 内存，直接给出可恢复的「按场景加载继续玩」与重试选项
+  // 初始即不支持 Cache Storage 时：不把资源塞进 JS 内存，直接给出可恢复选项
   if (!initialStatus.readAvailable) {
     startButton.hidden = true;
     if (continueButton) continueButton.hidden = false;
@@ -113,9 +109,9 @@ export async function runDownloadGate({
     }
     if (noteLine) {
       noteLine.hidden = false;
-      noteLine.textContent = '当前环境不支持本地离线缓存，无法提前下载全部资源；可按场景实时加载继续游玩。';
+      noteLine.textContent = '当前环境不支持本地离线缓存，可按场景加载继续游玩。';
     }
-    renderProgress('当前浏览器环境不支持本地离线缓存。', '点击“按场景加载继续玩”可直接进入游戏，不会占用全量内存。');
+    renderProgress('当前环境不支持本地离线缓存。', '');
   } else {
     renderProgress();
   }
@@ -145,7 +141,7 @@ export async function runDownloadGate({
           if (continueButton) continueButton.hidden = false;
           retryButton.textContent = '重新检测缓存';
           retryButton.hidden = false;
-          renderProgress('当前浏览器环境仍不支持本地离线缓存。', '点击“按场景加载继续玩”可直接进入游戏。');
+          renderProgress('当前环境不支持本地离线缓存。', '');
           return;
         }
         if (freshStatus.complete) {
@@ -154,6 +150,7 @@ export async function runDownloadGate({
         }
       }
 
+      const batchStart = performance.now();
       state.running = true;
       state.failed = [];
       state.storageLimited = false;
@@ -172,7 +169,6 @@ export async function runDownloadGate({
       async function worker() {
         while (cursor < queue.length && !stopForQuota) {
           const item = queue[cursor++];
-          state.activeLabels.add(item.label);
           state.itemLoaded.set(item.url, 0);
           renderProgress();
           try {
@@ -187,7 +183,6 @@ export async function runDownloadGate({
               },
             });
             if (isCacheWriteLimited()) {
-              // 写入磁盘配额不足：立即停止全量预下载，不让剩余资产常驻 JS 内存
               stopForQuota = true;
               state.storageLimited = true;
               state.itemLoaded.set(item.url, 0);
@@ -199,10 +194,10 @@ export async function runDownloadGate({
             state.itemLoaded.set(item.url, finalTotal);
             state.cachedSet.add(item.url);
           } catch (error) {
+            console.warn('资源下载失败', item.path, error);
             state.itemLoaded.set(item.url, 0);
             state.failed.push({ item, error });
           } finally {
-            state.activeLabels.delete(item.label);
             renderProgress();
           }
         }
@@ -211,28 +206,29 @@ export async function runDownloadGate({
       const workerCount = Math.max(1, Math.min(concurrency, queue.length));
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
       state.running = false;
+      recordTiming('download', isRetry ? 'retry-batch' : 'initial-batch', performance.now() - batchStart, {
+        requested: queue.length,
+        cached: state.cachedSet.size,
+        failed: state.failed.length,
+      });
 
       if (stopForQuota || isCacheWriteLimited()) {
         if (noteLine) {
           noteLine.hidden = false;
-          noteLine.textContent = '已停止继续全量预下载，避免占用过多内存；已写入缓存的资源仍可直接使用。';
+          noteLine.textContent = '已停止继续预下载，已缓存的资源仍可直接使用。';
         }
         if (continueButton) continueButton.hidden = false;
         retryButton.textContent = '重试下载';
         retryButton.hidden = false;
-        renderProgress(
-          '本地存储空间不足，已暂停全量预下载。',
-          `已缓存 ${state.cachedSet.size} / ${manifest.length} 项（可直接使用），可按场景加载继续玩或清理空间后重试。`,
-        );
+        renderProgress('本地存储空间不足，已暂停预下载。', '可按场景加载继续玩，或清理空间后重试。');
         return;
       }
 
       if (state.failed.length > 0) {
-        const failedLabels = [...new Set(state.failed.map((f) => f.item.label))].slice(0, 4).join('、');
-        const suffix = state.failed.length > 4 ? ` 等 ${state.failed.length} 项` : '';
+        console.warn('本次下载失败项:', state.failed.map((f) => f.item.path));
         retryButton.textContent = '重试失败项';
         retryButton.hidden = false;
-        renderProgress(`${failedLabels}${suffix}下载失败，请检查网络后重试。`);
+        renderProgress('下载失败，请检查网络后重试。', '');
         return;
       }
 

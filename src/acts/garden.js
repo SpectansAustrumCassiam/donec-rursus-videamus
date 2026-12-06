@@ -12,7 +12,7 @@ import { createGardenStoneMaterials } from '../art/garden-wet-stone.js';
 import { createGardenExit, GARDEN_EXIT_X, GARDEN_EXIT_Z } from '../art/garden-exit.js';
 
 export function createGarden(context) {
-  const { player, hud, renderer, reducedMotion } = context;
+  const { player, hud, renderer, reducedMotion, handheld = false } = context;
   const scene = new Scene();
   scene.name = '江南园林';
   const cameraObstacles = [];
@@ -20,11 +20,11 @@ export function createGarden(context) {
   const surfaces = createGardenStoneMaterials(renderer);
   const terrain = createGardenTerrain(scene, {
     cameraObstacles, obstacles, surfaces, camera:player.camera, reducedMotion,
-    lowDetail: matchMedia('(pointer: coarse)').matches || renderer.domElement.clientWidth < 720,
+    lowDetail: handheld || matchMedia('(pointer: coarse)').matches || renderer.domElement.clientWidth < 720,
   });
   const { pond } = terrain;
   const lighting = createGardenLight(scene, { reducedMotion });
-  const createWater = (target, options) => createGardenWater(target, { renderer, ...options });
+  const createWater = (target, options) => createGardenWater(target, { renderer, handheld, ...options });
   const water = createWater(scene, { pond, reducedMotion });
   const lotus = createGardenLotus(scene, { pond, water, reducedMotion, bridge: terrain.bridge });
   const exit = createGardenExit(scene, context, {

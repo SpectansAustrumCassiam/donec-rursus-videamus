@@ -8,6 +8,7 @@ import { createKongshuiMist } from './kongshui-mist.js';
 import { createKongshuiThrone } from './kongshui-throne.js';
 import { createBranchPortal, returnToKongshui } from './cup-branch-end.js';
 import { createAsyncLoad, fetchGltf, prepareModels } from './source-gltf.js';
+import { recordTiming } from '../perf-timing.js';
 
 export const GARDEN_EXIT_X = 9;
 export const GARDEN_EXIT_Z = -50;
@@ -423,7 +424,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       if (!openBox.available()) return;
       const from = player.actor.rotation.y;
       const heading = Math.atan2(player.position.x-BOX.x, player.position.z-BOX.z);
-      boxPhase = { time:0, from, rotation:shortestAngle(heading - from) };
+      boxPhase = { time:0, from, rotation:shortestAngle(heading - from), startedAt: performance.now() };
       lockControl();
     },
   };
@@ -492,6 +493,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
     },
     update(delta, active, frameSeconds = delta) {
       const realStep = Math.min(Math.max(frameSeconds, delta), 0.5);
+      const boxStep = Math.min(Math.max(frameSeconds, delta), 1.5);
       clock += delta;
       river.update(delta);
       mist.update(delta);
@@ -502,8 +504,12 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
           if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
             const modelsReady = prepareModels(hud, throne.loads);
             if (modelsReady) {
-              if (throne.getGpuError?.()) hud.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
-              else hud.setSceneLoading('正在准备龙椅画面…', null);
+              if (throne.getGpuError?.()) {
+                console.warn('[garden-exit] throne GPU prepare failed', throne.getGpuError());
+                hud.setSceneLoading('加载失败，请重试。', throne.retryGpu);
+              } else {
+                hud.setSceneLoading('加载中…', null);
+              }
             }
             showingThroneLoading = true;
           } else if (showingThroneLoading) {
@@ -516,14 +522,18 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
         }
       }
       if (active && boxPhase) {
-        boxPhase.time += realStep;
+        boxPhase.time += boxStep;
         const time = boxPhase.time;
         player.actor.rotation.y = boxPhase.from + boxPhase.rotation*T.MathUtils.smootherstep(time,0,.30);
         const opening = T.MathUtils.smootherstep(time,0,.50);
         lid.quaternion.slerpQuaternions(closed,fullyOpen,opening);
         const fraction = clamp01((time-.5)/4);
         rainbow.update(clock,opening,fraction);
-        if (time >= 4.5) { opened = true; boxPhase = null; }
+        if (time >= 4.5) {
+          recordTiming('sequence', 'garden-toolbox-bridge', performance.now() - boxPhase.startedAt);
+          opened = true;
+          boxPhase = null;
+        }
       } else if (opened) rainbow.update(clock,1,1);
       updateStars(delta,clock,player.position,opened && onDeck(player.position.x,player.position.z));
       if (opened) portal?.update(delta,active);

@@ -375,8 +375,12 @@ export function createKongshui({ player, hud, renderer, noise, reducedMotion, go
         if (!throneGpuReady && distToThrone <= THRONE_STATUS_RANGE) {
           const modelsReady = prepareModels(hud, throne.loads);
           if (modelsReady) {
-            if (throne.getGpuError?.()) hud.setSceneLoading('龙椅画面准备失败。', throne.retryGpu);
-            else hud.setSceneLoading('正在准备龙椅画面…', null);
+            if (throne.getGpuError?.()) {
+              console.warn('[kongshui] throne GPU prepare failed', throne.getGpuError());
+              hud.setSceneLoading('加载失败，请重试。', throne.retryGpu);
+            } else {
+              hud.setSceneLoading('加载中…', null);
+            }
           }
           showingThroneLoading = true;
         } else if (showingThroneLoading) {

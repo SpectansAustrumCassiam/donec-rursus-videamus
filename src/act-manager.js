@@ -1,4 +1,5 @@
 import { InteractionTargeting } from './interaction-targeting.js';
+import { recordTiming } from './perf-timing.js';
 
 const FADE_SECONDS = 0.85;
 
@@ -10,6 +11,7 @@ export class ActManager {
     this.opacity = 0;
     this.currentId = null;
     this.fromAct = null;
+    this.transitionStart = null;
     // 跨幕持久的全局游戏状态（切换场景绝不清空）
     this.gameState = {
       beachTitleShown: false,
@@ -24,6 +26,7 @@ export class ActManager {
     hud.reset(id);
     this.fromAct = fromAct;
     this.currentId = id;
+    if (this.transitionStart === null) this.transitionStart = performance.now();
     this.context.cupJourney.enter(id);
     const actContext = {
       ...this.context,
@@ -44,6 +47,7 @@ export class ActManager {
     this.next = id;
     this.nextFromAct = this.currentId;
     this.phase = 'out';
+    this.transitionStart = performance.now();
     this.opacity = Math.max(this.opacity, this.context.hud.darkness);
     this.context.hud.setInteraction(null);
     this.context.player.enabled = false;
@@ -71,7 +75,7 @@ export class ActManager {
   update(delta, playing, frameSeconds = delta) {
     // 切幕黑幕淡入淡出使用有界真实帧间隔，避免弱机低帧下被 delta<=0.06 拖成假死，
     // 同时仍严格遵守 prepareRender() 渲染就绪门槛。
-    const fadeStep = Math.min(Math.max(frameSeconds, delta), 0.35);
+    const fadeStep = Math.min(Math.max(frameSeconds, delta), 0.85);
     if (playing && this.phase === 'out') {
       this.opacity = Math.min(1, this.opacity + fadeStep / FADE_SECONDS);
       if (this.opacity === 1) {
@@ -85,7 +89,13 @@ export class ActManager {
         this.context.player.updateCamera(0);
       }
       this.opacity = Math.max(0, this.opacity - fadeStep / FADE_SECONDS);
-      if (this.opacity === 0) this.phase = 'idle';
+      if (this.opacity === 0) {
+        this.phase = 'idle';
+        if (this.transitionStart !== null) {
+          recordTiming('transition', `act:${this.currentId}`, performance.now() - this.transitionStart);
+          this.transitionStart = null;
+        }
+      }
     }
     const active = playing && this.phase === 'idle';
     const player = this.context.player;

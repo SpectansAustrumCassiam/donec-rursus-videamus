@@ -20,6 +20,7 @@ import { boundMobileShadows, createLandscape } from './landscape.js';
 import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
 import { runDownloadGate } from './download-gate.js';
 import { collectSceneTextures } from './art/source-gltf.js';
+import { getPerfReport } from './perf-timing.js';
 
 const world = document.querySelector('#world');
 const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -53,7 +54,7 @@ const manager = new ActManager({
   island: createIsland,
   beach: createBeach,
   beach_jiangan: (ctx) => createBeach({ ...ctx, fromKongshui: true }),
-  garden: createGarden,
+  garden: (ctx) => createGarden({ ...ctx, handheld }),
   snow: createSnow,
   kongshui: (ctx) => createKongshui({ ...ctx, handheld }),
   an: createAn,
@@ -120,7 +121,8 @@ canvas.addEventListener('webglcontextlost', (event) => {
   contextLost = true;
   contextLostCount++;
   previous = undefined;
-  hud.setSceneLoading('图形上下文已中断，正在恢复画面…', null);
+  console.warn('[webgl] context lost');
+  hud.setSceneLoading('加载中…', null);
 });
 canvas.addEventListener('webglcontextrestored', () => {
   contextLost = false;
@@ -195,6 +197,8 @@ window.__csya = {
   renderer,
   assetCacheName: ASSET_CACHE_NAME,
   clearGameAssetCache,
+  perf: getPerfReport,
+  resolution: () => resolution.getState(),
   get started() { return started; },
   get contextLost() { return contextLost; },
   get contextLostCount() { return contextLostCount; },

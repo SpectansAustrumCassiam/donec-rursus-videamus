@@ -265,8 +265,9 @@ export function createKongshuiWater(scene, { renderer, noise, handheld = false }
     }
   }
 
-  // 手机保留逐帧倒影与主画面抗锯齿，省去倒影缓冲的多重采样。
-  const reflectionTarget = new T.WebGLRenderTarget(1024, 1024, {
+  // 手机保留主画面清晰度与平面倒影，适当收紧倒影缓冲并避免镜头静止时重复渲染倒影。
+  const reflSide = handheld ? 768 : 1024;
+  const reflectionTarget = new T.WebGLRenderTarget(reflSide, reflSide, {
     type: T.HalfFloatType,
     samples: handheld ? 0 : 4,
     minFilter: T.LinearFilter,
@@ -285,7 +286,12 @@ export function createKongshuiWater(scene, { renderer, noise, handheld = false }
   const target = new T.Vector3();
   const q = new T.Vector4();
   const prevClearColor = new T.Color();
+  const lastReflCamPos = new T.Vector3();
+  const lastReflCamDir = new T.Vector3();
+  const curCamDir = new T.Vector3();
   let isReflecting = false;
+  let hasReflection = false;
+  let reflFrame = 0;
 
   const patchCenter = new T.Vector2(0, 0);
   const waterUniforms = {
@@ -318,6 +324,16 @@ export function createKongshuiWater(scene, { renderer, noise, handheld = false }
 
     reflectorWorldPosition.set(waterMesh.position.x, WATER_Y, waterMesh.position.z);
     cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld);
+
+    if (handheld && hasReflection) {
+      camera.getWorldDirection(curCamDir);
+      if ((reflFrame++ & 1) === 1 &&
+          cameraWorldPosition.distanceToSquared(lastReflCamPos) <= 0.0025 &&
+          curCamDir.dot(lastReflCamDir) >= 0.9992) {
+        isReflecting = false;
+        return;
+      }
+    }
 
     normal.set(0, 1, 0);
     view.subVectors(reflectorWorldPosition, cameraWorldPosition);
@@ -404,6 +420,9 @@ export function createKongshuiWater(scene, { renderer, noise, handheld = false }
     activeRenderer.setRenderTarget(currentRenderTarget);
 
     waterMesh.visible = true;
+    lastReflCamPos.copy(cameraWorldPosition);
+    camera.getWorldDirection(lastReflCamDir);
+    hasReflection = true;
     isReflecting = false;
   };
 
