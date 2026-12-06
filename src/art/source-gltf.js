@@ -1,6 +1,6 @@
 import { LoadingManager, Texture, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { isCacheWriteLimited, readCachedAsset, writeCachedAsset, writeCachedStream } from '../asset-cache.js';
+import { deleteCachedAsset, isCacheWriteLimited, readCachedAsset, writeCachedAsset, writeCachedStream } from '../asset-cache.js';
 import { recordTiming } from '../perf-timing.js';
 
 // Keep the original first draw for GPU warm-up. Afterward Three can skip
@@ -98,7 +98,8 @@ async function readResponse(response, label, controller, onProgress = null) {
   return bytes.buffer;
 }
 
-// 流式预下载直写缓存：保持无字节超时检测与真实进度，不在 JS 堆中累积大 ArrayBuffer
+// 流式预下载直写缓存：保持无字节超时检测、完整长度校验与真实进度，不在 JS 堆中累积大 ArrayBuffer。
+// 上游网络超时/断流/截断会清理残片并抛出供重试，绝不误判为本地存储损坏。
 async function streamResponseToCache(url, response, label, controller, onProgress) {
   const contentType = response.headers.get('content-type') || '';
   const length = Number(response.headers.get('content-length'));
@@ -124,6 +125,7 @@ async function streamResponseToCache(url, response, label, controller, onProgres
           streamController.enqueue(value);
         }
       } catch (error) {
+        if (error && typeof error === 'object') error.isUpstreamStreamError = true;
         streamError = error;
         controller.abort();
         reader.cancel().catch(() => {});
@@ -138,8 +140,25 @@ async function streamResponseToCache(url, response, label, controller, onProgres
     },
   });
 
-  const wrote = await writeCachedStream(url, passThrough, contentType, expectedLength);
-  if (streamError) throw streamError;
+  let wrote = false;
+  try {
+    wrote = await writeCachedStream(url, passThrough, contentType, expectedLength, {
+      isUpstreamError: () => Boolean(streamError),
+    });
+  } catch (error) {
+    await deleteCachedAsset(url);
+    throw streamError ?? error;
+  }
+  if (streamError) {
+    await deleteCachedAsset(url);
+    throw streamError;
+  }
+  if (wrote && expectedLength > 0 && received < expectedLength) {
+    await deleteCachedAsset(url);
+    const incomplete = new Error(`${label}: 传输不完整 (${received}/${expectedLength})`);
+    incomplete.isUpstreamStreamError = true;
+    throw incomplete;
+  }
   if (!wrote) {
     controller.abort();
   }

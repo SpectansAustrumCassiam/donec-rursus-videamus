@@ -45,10 +45,11 @@ export function createIsland({ player, goTo, reducedMotion, noise, hud, renderer
       world.constrain(position, previous);
       door.constrain(position, previous);
     },
-    update(delta, active) {
+    update(delta, active, frameSeconds = delta) {
+      const wakeStep = Math.min(Math.max(frameSeconds, delta), 0.5);
       world.update(delta);
       if (wake < 1) {
-        if (active) wake = Math.min(1, wake + delta / (reducedMotion ? 1.1 : 2.6));
+        if (active) wake = Math.min(1, wake + wakeStep / (reducedMotion ? 1.1 : 2.6));
         player.shot.distance = T.MathUtils.lerp(2.1, 3.05, T.MathUtils.smootherstep(wake, 0, 1));
         player.updateCamera(delta);
       }

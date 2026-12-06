@@ -182,8 +182,22 @@ export async function readCachedAsset(url, { asBlob = false } = {}) {
   }
 }
 
-// 流式直写磁盘专用缓存：预下载阶段直接将 ReadableStream 交给 cache.put，避免在 JS 侧分配 55 MB 大缓冲与双拷贝
-export async function writeCachedStream(url, stream, contentType = '', contentLength = 0) {
+// 删除单条专用缓存项（用于上游网络断流/截断时的防御性清理，绝不影响其他已缓存资源）
+export async function deleteCachedAsset(url) {
+  if (!isCacheReadAvailable()) return false;
+  const key = canonicalAssetUrl(url);
+  const cache = await openDedicatedCache();
+  if (!cache) return false;
+  try {
+    return await cache.delete(key);
+  } catch {
+    return false;
+  }
+}
+
+// 流式直写磁盘专用缓存：预下载阶段直接将 ReadableStream 交给 cache.put，避免在 JS 侧分配 55 MB 大缓冲与双拷贝。
+// 严格区分上游网络/超时断流与真存储配额错误：上游流失败绝不置位 cacheWriteLimited。
+export async function writeCachedStream(url, stream, contentType = '', contentLength = 0, { isUpstreamError } = {}) {
   if (cacheWriteLimited || !isCacheReadAvailable() || !stream) return false;
   const key = canonicalAssetUrl(url);
   const cache = await openDedicatedCache();
@@ -197,6 +211,10 @@ export async function writeCachedStream(url, stream, contentType = '', contentLe
     await cache.put(key, new Response(stream, { status: 200, headers }));
     return true;
   } catch (error) {
+    if (isUpstreamError?.() || error?.isUpstreamStreamError) {
+      await cache.delete(key).catch(() => {});
+      throw error;
+    }
     console.warn('写入专用资源缓存受限，停止继续写入（已写入项仍可读取）', error);
     cacheWriteLimited = true;
     lastWriteError = error;

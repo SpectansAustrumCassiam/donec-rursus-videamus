@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createResolutionBudget } from '../src/render/resolution.js';
-import { createRenderGate, prepareModels } from '../src/art/source-gltf.js';
+import { createRenderGate, fetchAsset, prepareModels, setModelTimeouts } from '../src/art/source-gltf.js';
 import { ActManager } from '../src/act-manager.js';
 import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
 import { runDownloadGate } from '../src/download-gate.js';
-import { clearGameAssetCache, resetCacheWriteLimit } from '../src/asset-cache.js';
+import { clearGameAssetCache, isCacheWriteLimited, readCachedAsset, resetCacheWriteLimit } from '../src/asset-cache.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SPOILER_WORDS = ['龙椅', '狐狸', '程野', '银鱼', '土豆', '老屋', '园林', '空水', '工具箱', '雪景', '江岸', '暴雨'];
@@ -264,4 +264,180 @@ test('original reflection resolution & MSAA are preserved while lossless arch-wa
   const gardenExit = await fs.readFile(path.join(ROOT, 'src/art/garden-exit.js'), 'utf8');
   assert.ok(gardenExit.includes('const boxStep = Math.min(Math.max(frameSeconds, delta), 1.5);'));
   assert.ok(gardenExit.includes("recordTiming('sequence', 'garden-toolbox-bridge'"));
+
+  const islandAct = await fs.readFile(path.join(ROOT, 'src/acts/island.js'), 'utf8');
+  assert.ok(islandAct.includes('const wakeStep = Math.min(Math.max(frameSeconds, delta), 0.5);'));
+});
+
+test('streaming cache write isolates upstream stall/timeout from storage quota and retries cleanly', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const stored = new Map();
+  globalThis.document = { baseURI: 'http://localhost/' };
+  globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+  globalThis.caches = {
+    async open() {
+      return {
+        async keys() { return [...stored.keys()].map(url => ({ url })); },
+        async match(key) {
+          const k = typeof key === 'string' ? key : key.url;
+          const buf = stored.get(k);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, response) {
+          const k = typeof key === 'string' ? key : key.url;
+          const ab = await response.arrayBuffer();
+          stored.set(k, new Uint8Array(ab));
+        },
+        async delete(key) {
+          const k = typeof key === 'string' ? key : key.url;
+          return stored.delete(k);
+        },
+      };
+    },
+    async keys() { return []; },
+    async delete() { return true; },
+  };
+
+  await clearGameAssetCache();
+  resetCacheWriteLimit();
+  setModelTimeouts({ responseMs: 1000, stallMs: 30 });
+
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    if (attempts === 1) {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x99]));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream', 'content-length': '3' },
+      });
+    }
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0x41, 0x42, 0x43]));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': '3' },
+    });
+  };
+
+  try {
+    const url = 'http://localhost/models/stall-test.glb';
+    await fetchAsset(url, '断流测试', { discardBody: true, storeInCache: true });
+    assert.equal(attempts, 2, 'must retry once after upstream stall');
+    assert.equal(isCacheWriteLimited(), false, 'upstream stall must NOT poison storageLimited');
+    const cached = await readCachedAsset(url);
+    assert.ok(cached instanceof ArrayBuffer, 'retry must write complete bytes to cache');
+    assert.equal(cached.byteLength, 3, 'cachedBytes must be 3');
+    assert.deepEqual([...new Uint8Array(cached)], [0x41, 0x42, 0x43]);
+
+    let truncAttempts = 0;
+    globalThis.fetch = async () => {
+      truncAttempts++;
+      const payload = truncAttempts === 1 ? new Uint8Array([1, 2]) : new Uint8Array([1, 2, 3, 4, 5]);
+      const stream = new ReadableStream({
+        start(c) { c.enqueue(payload); c.close(); },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream', 'content-length': '5' },
+      });
+    };
+    const url2 = 'http://localhost/models/trunc-test.glb';
+    await fetchAsset(url2, '截断测试', { discardBody: true, storeInCache: true });
+    assert.equal(truncAttempts, 2, 'must retry after truncated stream');
+    assert.equal(isCacheWriteLimited(), false, 'truncated stream must NOT poison storageLimited');
+    const cached2 = await readCachedAsset(url2);
+    assert.equal(cached2.byteLength, 5);
+  } finally {
+    setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('runDownloadGate downloads priority first-act assets first and fires onWarmStart without premature release', async () => {
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevCaches = globalThis.caches;
+
+  try {
+    globalThis.caches = {
+      async open() {
+        return {
+          async keys() { return []; },
+          async match() { return undefined; },
+          async put() {},
+        };
+      },
+      async keys() { return []; },
+      async delete() { return true; },
+    };
+    function makeEl(id) {
+      const listeners = new Map();
+      return {
+        id, hidden: false, textContent: '', style: {},
+        setAttribute() {},
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        click() { listeners.get('click')?.(); },
+      };
+    }
+    const els = new Map([
+      'download-gate', 'download-start', 'download-retry', 'download-continue',
+      'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+      'download-status', 'download-detail', 'download-note',
+    ].map(id => [id, makeEl(id)]));
+    globalThis.document = { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null };
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    const events = [];
+    const manifest = [
+      { path: 'models/dragon.glb', url: 'http://localhost/models/dragon.glb', label: '大', bytes: 50000 },
+      { path: 'models/fox.glb', url: 'http://localhost/models/fox.glb', label: '首幕1', bytes: 15000 },
+      { path: 'models/rock.glb', url: 'http://localhost/models/rock.glb', label: '首幕2', bytes: 1500 },
+    ];
+
+    const p = runDownloadGate({
+      manifest,
+      concurrency: 1,
+      priorityPaths: ['models/fox.glb', 'models/rock.glb'],
+      onWarmStart() { events.push('warmStart'); },
+      onReady() { events.push('ready'); },
+      async fetcher(url) {
+        events.push(`fetch:${url.split('/').pop()}`);
+        return null;
+      },
+    });
+    await new Promise(r => setTimeout(r, 10));
+    els.get('download-start').click();
+    await p;
+
+    assert.deepEqual(events, [
+      'fetch:fox.glb',
+      'fetch:rock.glb',
+      'warmStart',
+      'fetch:dragon.glb',
+      'ready',
+    ]);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.caches = prevCaches;
+  }
 });

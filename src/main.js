@@ -20,7 +20,7 @@ import { boundMobileShadows, createLandscape } from './landscape.js';
 import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
 import { runDownloadGate } from './download-gate.js';
 import { collectSceneTextures } from './art/source-gltf.js';
-import { getPerfReport } from './perf-timing.js';
+import { getPerfReport, recordTiming } from './perf-timing.js';
 
 const world = document.querySelector('#world');
 const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -151,17 +151,68 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const start = Object.hasOwn(manager.factories, requestedAct) ? requestedAct : cupJourney.resumeAct ?? 'island';
+const ACT_PRIORITY_ASSETS = {
+  island: [
+    'models/fox.glb', 'models/狐狸.glb', 'models/rock_moss_set_02.glb',
+    'textures/island-reliefs/alert-height.png', 'textures/island-reliefs/curled-height.png',
+    'textures/island-reliefs/seated-height.png', 'textures/island-reliefs/walking-height.png',
+  ],
+  beach: ['models/fox.glb', 'models/狐狸.glb', 'models/chengye-seated.glb', 'models/程野model.glb'],
+  kongshui: ['models/fox.glb', 'models/狐狸.glb', 'models/silver-fish.glb', 'models/龙椅.glb'],
+};
 let previous, time = 0;
 let frames = 0, fpsStart = performance.now(), sampledAct = null;
 let started = false;
+let actEntered = false;
+let warmFrameId = 0;
+
+function ensureStartActEntered() {
+  if (actEntered) return;
+  actEntered = true;
+  manager.enter(start);
+  if (landscape.mobile) boundMobileShadows(manager.current.scene);
+  manager.phase = 'in';
+  manager.opacity = 1;
+  sampledAct = manager.currentId;
+}
+
+// 首幕核心资源齐备后在下载遮罩下并行构建场景、解码模型与编译着色器，不提前放行也不播音频
+function warmStartAct() {
+  if (started || actEntered) return;
+  const tWarm = performance.now();
+  ensureStartActEntered();
+  let drewWarmFrame = false;
+  const stepWarm = () => {
+    warmFrameId = 0;
+    if (started || !manager.current) return;
+    if (document.hidden || contextLost) {
+      warmFrameId = requestAnimationFrame(stepWarm);
+      return;
+    }
+    const ready = manager.current.prepareRender?.() !== false;
+    if (!ready) {
+      warmFrameId = requestAnimationFrame(stepWarm);
+      return;
+    }
+    if (!drewWarmFrame && manager.current.renderReady !== false) {
+      drewWarmFrame = true;
+      manager.current.scene.updateMatrixWorld(true);
+      player.updateCamera(0);
+      post.render(manager.current.scene, shotCamera ?? camera, manager.current.look, 0);
+    }
+    recordTiming('warmStart', start, performance.now() - tWarm);
+  };
+  warmFrameId = requestAnimationFrame(stepWarm);
+}
 
 function startGame() {
   if (started) return;
   started = true;
-  manager.enter(start);
-  if (landscape.mobile) boundMobileShadows(manager.current.scene);
-  manager.phase = 'in'; manager.opacity = 1;
-  sampledAct = manager.currentId;
+  if (warmFrameId) {
+    cancelAnimationFrame(warmFrameId);
+    warmFrameId = 0;
+  }
+  ensureStartActEntered();
   fpsStart = performance.now();
   renderer.setAnimationLoop((now) => {
     if (document.hidden || landscape.blocked || contextLost) {
@@ -207,4 +258,8 @@ window.__csya = {
 window.__csya.fps = () => { const f = frames / ((performance.now() - fpsStart) / 1000); frames = 0; fpsStart = performance.now(); return f; };
 renderer.info.autoReset = true;
 
-void runDownloadGate({ onReady: startGame });
+void runDownloadGate({
+  onReady: startGame,
+  onWarmStart: warmStartAct,
+  priorityPaths: ACT_PRIORITY_ASSETS[start] ?? [],
+});

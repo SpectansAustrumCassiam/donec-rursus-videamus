@@ -12,6 +12,8 @@ const DOWNLOAD_CONCURRENCY = 6;
 
 export async function runDownloadGate({
   onReady,
+  onWarmStart = null,
+  priorityPaths = [],
   concurrency = DOWNLOAD_CONCURRENCY,
   manifest = getGameAssetManifest(),
   fetcher = fetchAsset,
@@ -54,11 +56,23 @@ export async function runDownloadGate({
     storageLimited: !initialStatus.readAvailable || initialStatus.writeLimited,
   };
 
+  const prioritySet = new Set(priorityPaths);
+  const priorityUrls = manifest.filter((item) => prioritySet.has(item.path)).map((item) => item.url);
+  let warmStartTriggered = false;
+  function maybeTriggerWarmStart() {
+    if (warmStartTriggered || !onWarmStart || priorityUrls.length === 0) return;
+    if (priorityUrls.every((url) => state.cachedSet.has(url))) {
+      warmStartTriggered = true;
+      try { onWarmStart(); } catch (error) { console.warn('首幕并行预热失败（已忽略，放行后继续）', error); }
+    }
+  }
+
   for (const item of manifest) {
     const done = state.cachedSet.has(item.url);
     state.itemTotal.set(item.url, item.bytes);
     state.itemLoaded.set(item.url, done ? item.bytes : 0);
   }
+  maybeTriggerWarmStart();
 
   function computeTotals() {
     let loaded = 0;
@@ -159,10 +173,15 @@ export async function runDownloadGate({
       progressWrap.hidden = false;
       renderProgress();
 
-      // LPT（大文件优先）调度：大体积模型与 4K 贴图立即并行起跑，小文件自然填补尾端空槽，消除长尾等待
+      // 首幕核心资源优先，其余按 LPT（大文件优先）调度：首幕齐备后即可在遮罩下并行准备首帧，不提前放行
       const queue = items
         .filter((item) => !state.cachedSet.has(item.url))
-        .sort((a, b) => (b.bytes || 0) - (a.bytes || 0));
+        .sort((a, b) => {
+          const ap = prioritySet.has(a.path) ? 1 : 0;
+          const bp = prioritySet.has(b.path) ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return (b.bytes || 0) - (a.bytes || 0);
+        });
       let cursor = 0;
       let stopForQuota = false;
 
@@ -194,6 +213,7 @@ export async function runDownloadGate({
             state.itemTotal.set(item.url, finalTotal);
             state.itemLoaded.set(item.url, finalTotal);
             state.cachedSet.add(item.url);
+            maybeTriggerWarmStart();
           } catch (error) {
             console.warn('资源下载失败', item.path, error);
             state.itemLoaded.set(item.url, 0);
