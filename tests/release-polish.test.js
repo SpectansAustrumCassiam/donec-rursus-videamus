@@ -884,3 +884,277 @@ test('content-addressed chunks persist across interruption & reopen, reject SHA-
     globalThis.location = prevLoc;
   }
 });
+
+test('downloadAndVerifyChunk never cancels a steady slow stream and completes in 1 fetch request', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const buckets = new Map();
+  globalThis.document = { baseURI: 'http://localhost/' };
+  globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+  globalThis.caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const buf = store.get(typeof key === 'string' ? key : key.url);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, res) {
+          store.set(typeof key === 'string' ? key : key.url, new Uint8Array(await res.arrayBuffer()));
+        },
+        async delete(key) { return store.delete(typeof key === 'string' ? key : key.url); },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+
+  try {
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+    setModelTimeouts({ responseMs: 2000, stallMs: 250 });
+
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const hash = await sha256Hex(payload);
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      // Drip 1 byte every 40ms (~25 B/s, far below old 16 KiB/s threshold) — must complete in 1 request
+      const stream = new ReadableStream({
+        start(controller) {
+          payload.forEach((b, idx) => {
+            setTimeout(() => {
+              controller.enqueue(new Uint8Array([b]));
+              if (idx === payload.length - 1) controller.close();
+            }, (idx + 1) * 40);
+          });
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+
+    const meta = {
+      key: hash.slice(0, 16),
+      path: `assets/chunks/${hash.slice(0, 16)}.bin`,
+      sha256: hash,
+      rawBytes: payload.byteLength,
+      wireBytes: payload.byteLength,
+      gz: false,
+    };
+    const res = await downloadAndVerifyChunk(meta, `http://localhost/${meta.path}`);
+    assert.equal(fetchCalls, 1, 'steady slow stream must complete in a single request without low-speed abort');
+    assert.equal(res.retries, 0);
+    assert.equal(res.quotaExceeded, false);
+  } finally {
+    setModelTimeouts({ responseMs: 45000, stallMs: 30000 });
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('shared content-addressed chunks stay persisted until all referencing files finish and corrupt cached chunks re-fetch', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const buckets = new Map();
+  globalThis.caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const buf = store.get(typeof key === 'string' ? key : key.url);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, res) {
+          store.set(typeof key === 'string' ? key : key.url, new Uint8Array(await res.arrayBuffer()));
+        },
+        async delete(key) { return store.delete(typeof key === 'string' ? key : key.url); },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+  const els = new Map();
+  for (const id of [
+    'download-gate', 'download-start', 'download-retry', 'download-continue',
+    'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+    'download-status', 'download-detail', 'download-note',
+  ]) {
+    const listeners = new Map();
+    els.set(id, {
+      id, hidden: false, textContent: '', style: {},
+      setAttribute() {},
+      addEventListener(t, fn) { listeners.set(t, fn); },
+      click() { listeners.get('click')?.(); },
+    });
+  }
+  globalThis.document = { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null };
+  globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+
+  try {
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    const shared = new Uint8Array([11, 22, 33, 44]);
+    const uniqA = new Uint8Array([1, 2, 3, 4]);
+    const uniqB = new Uint8Array([5, 6, 7, 8]);
+    const fullA = new Uint8Array([...shared, ...uniqA]);
+    const fullB = new Uint8Array([...shared, ...uniqB]);
+    const [hS, hA, hB, hFullA, hFullB] = await Promise.all([
+      sha256Hex(shared), sha256Hex(uniqA), sha256Hex(uniqB), sha256Hex(fullA), sha256Hex(fullB),
+    ]);
+
+    const cShared = { key: hS.slice(0, 16), path: `assets/chunks/${hS.slice(0, 16)}.bin`, sha256: hS, rawBytes: 4, wireBytes: 4, gz: false };
+    const cUniqA = { key: hA.slice(0, 16), path: `assets/chunks/${hA.slice(0, 16)}.bin`, sha256: hA, rawBytes: 4, wireBytes: 4, gz: false };
+    const cUniqB = { key: hB.slice(0, 16), path: `assets/chunks/${hB.slice(0, 16)}.bin`, sha256: hB, rawBytes: 4, wireBytes: 4, gz: false };
+
+    const chunkManifest = {
+      version: 'v1-9227075',
+      files: {
+        'models/a.glb': { path: 'models/a.glb', bytes: 8, sha256: hFullA, contentType: 'model/gltf-binary', chunks: [cShared, cUniqA] },
+        'models/b.glb': { path: 'models/b.glb', bytes: 8, sha256: hFullB, contentType: 'model/gltf-binary', chunks: [cShared, cUniqB] },
+      },
+    };
+    const wire = new Map([
+      [cShared.path, shared],
+      [cUniqA.path, uniqA],
+      [cUniqB.path, uniqB],
+    ]);
+
+    // Pre-seed a CORRUPT cached shared chunk -> must be detected by SHA-256 check, cleared, and re-fetched
+    const chunkStore = await globalThis.caches.open(CHUNK_CACHE_NAME);
+    await chunkStore.put(`http://localhost/__drv_chunk__/${cShared.key}`, new Response(new Uint8Array([99, 99, 99, 99])));
+
+    const fetchCounts = new Map();
+    globalThis.fetch = async (url) => {
+      const rel = String(url).replace('http://localhost/', '').split('?')[0];
+      fetchCounts.set(rel, (fetchCounts.get(rel) || 0) + 1);
+      return new Response(wire.get(rel), { status: 200 });
+    };
+
+    const miniManifest = [
+      { path: 'models/a.glb', url: 'http://localhost/models/a.glb', label: 'A', bytes: 8 },
+      { path: 'models/b.glb', url: 'http://localhost/models/b.glb', label: 'B', bytes: 8 },
+    ];
+    let entered = false;
+    const p = runDownloadGate({
+      manifest: miniManifest,
+      concurrency: 1,
+      useChunkedDownload: true,
+      chunkBase: '/',
+      chunkManifestOverride: chunkManifest,
+      onReady() { entered = true; },
+    });
+    await new Promise(r => setTimeout(r, 15));
+    els.get('download-start').click();
+    await p;
+
+    assert.equal(entered, true);
+    assert.equal(await sha256Hex(await readCachedAsset('http://localhost/models/a.glb')), hFullA);
+    assert.equal(await sha256Hex(await readCachedAsset('http://localhost/models/b.glb')), hFullB);
+    // Shared chunk must have been fetched once (after clearing corrupt pre-seed) and reused by B before deletion
+    assert.equal(fetchCounts.get(cShared.path), 1, 'shared chunk must stay alive until B finishes without re-fetching');
+    assert.equal((await listCachedChunkKeys()).size, 0, 'all chunks freed after both A and B finish');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test('opt-in fastStart mode enters after first-act priority assets and preloads remaining acts in background', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+
+  const buckets = new Map();
+  globalThis.caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const buf = store.get(typeof key === 'string' ? key : key.url);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, res) {
+          store.set(typeof key === 'string' ? key : key.url, new Uint8Array(await res.arrayBuffer()));
+        },
+        async delete(key) { return store.delete(typeof key === 'string' ? key : key.url); },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+  const els = new Map();
+  for (const id of [
+    'download-gate', 'download-start', 'download-retry', 'download-continue',
+    'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+    'download-status', 'download-detail', 'download-note',
+  ]) {
+    const listeners = new Map();
+    els.set(id, {
+      id, hidden: false, textContent: '', style: {},
+      setAttribute() {},
+      addEventListener(t, fn) { listeners.set(t, fn); },
+      click() { listeners.get('click')?.(); },
+    });
+  }
+  globalThis.document = { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null };
+  globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+
+  try {
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    const fetched = [];
+    globalThis.fetch = async (url) => {
+      fetched.push(String(url));
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { 'content-length': '4' } });
+    };
+
+    const miniManifest = [
+      { path: 'models/fox.glb', url: 'http://localhost/models/fox.glb', label: '首幕', bytes: 4 },
+      { path: 'models/later.glb', url: 'http://localhost/models/later.glb', label: '后幕', bytes: 4 },
+    ];
+    let readyAtFetchCount = 0;
+    let bgHandle = null;
+    const p = runDownloadGate({
+      manifest: miniManifest,
+      priorityPaths: ['models/fox.glb'],
+      fastStart: true,
+      useChunkedDownload: false,
+      onReady() { readyAtFetchCount = fetched.length; },
+      onBackgroundReady(h) { bgHandle = h; },
+    });
+    await new Promise(r => setTimeout(r, 10));
+    els.get('download-start').click();
+    const res = await p;
+
+    assert.equal(res.fastStart, true);
+    assert.equal(readyAtFetchCount, 1, 'fastStart must enter immediately after first-act priority asset');
+    assert.ok(bgHandle, 'background preload handle must be started');
+    const bgDone = await bgHandle.promise;
+    assert.equal(bgDone.done, true);
+    assert.equal(bgDone.cachedCount, 2, 'background preload must finish caching remaining acts');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});

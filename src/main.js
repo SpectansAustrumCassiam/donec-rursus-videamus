@@ -40,6 +40,9 @@ const player = new Explorer(camera, canvas, hud.stick);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const parameters = new URLSearchParams(location.search);
 const requestedAct = parameters.get('act');
+// 可选实验参数 ?fastStart=1：仅首幕核心资源下完即进场并后台续下其余幕（默认关闭，正式版仍保持完整预下载）
+const fastStart = parameters.get('fastStart') === '1';
+let backgroundPreload = { active: false, done: false, cachedCount: 0, totalCount: 0 };
 const cupJourney = createCupJourney({ persistent: !requestedAct });
 const drawingSize = new Vector2();
 const resolution = createResolutionBudget({
@@ -250,6 +253,7 @@ window.__csya = {
   clearGameAssetCache,
   perf: getPerfReport,
   resolution: () => resolution.getState(),
+  get backgroundPreload() { return backgroundPreload; },
   get started() { return started; },
   get contextLost() { return contextLost; },
   get contextLostCount() { return contextLostCount; },
@@ -261,5 +265,7 @@ renderer.info.autoReset = true;
 void runDownloadGate({
   onReady: startGame,
   onWarmStart: warmStartAct,
+  onBackgroundReady({ status }) { backgroundPreload = status; },
   priorityPaths: ACT_PRIORITY_ASSETS[start] ?? [],
+  fastStart,
 });

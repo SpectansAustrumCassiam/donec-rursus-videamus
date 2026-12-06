@@ -20,11 +20,13 @@ const DOWNLOAD_CONCURRENCY = 6;
 export async function runDownloadGate({
   onReady,
   onWarmStart = null,
+  onBackgroundReady = null,
   priorityPaths = [],
+  fastStart = false,
   concurrency = DOWNLOAD_CONCURRENCY,
   manifest = getGameAssetManifest(),
   fetcher = fetchAsset,
-  useChunkedDownload = !(typeof import.meta !== 'undefined' && import.meta.env?.DEV),
+  useChunkedDownload = Boolean(typeof import.meta !== 'undefined' && import.meta.env?.PROD),
   chunkBase = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || './',
   chunkManifestOverride = null,
 } = {}) {
@@ -57,6 +59,15 @@ export async function runDownloadGate({
 
   gate.hidden = false;
 
+  const prioritySet = new Set(priorityPaths);
+  const fastStartActive = Boolean(fastStart && prioritySet.size > 0);
+  const gateManifest = fastStartActive
+    ? manifest.filter((item) => prioritySet.has(item.path))
+    : manifest;
+  const backgroundItems = fastStartActive
+    ? manifest.filter((item) => !prioritySet.has(item.path))
+    : [];
+
   const hasLargeAssets = manifest.some((item) => item.bytes >= 4 * 1024 * 1024);
   const canUseChunks = Boolean(
     useChunkedDownload &&
@@ -64,10 +75,13 @@ export async function runDownloadGate({
     initialStatus.readAvailable &&
     (chunkManifestOverride || hasLargeAssets),
   );
-  const chunkManifest = canUseChunks
-    ? (chunkManifestOverride ?? await fetchChunkManifest(chunkBase))
-    : null;
-  const cachedChunkKeys = chunkManifest ? await listCachedChunkKeys() : new Set();
+
+  // 本地磁盘读分块目录 (<2ms)，绝不阻塞按钮显示与事件绑定；网络拉取 chunk-manifest.json 并发进行
+  const cachedChunkKeys = canUseChunks ? await listCachedChunkKeys() : new Set();
+  let chunkManifest = chunkManifestOverride ?? null;
+  let chunkManifestPromise = canUseChunks && !chunkManifest
+    ? fetchChunkManifest(chunkBase).then((m) => { chunkManifest = m; syncManifestTotals(); renderProgress(); return m; })
+    : Promise.resolve(chunkManifest);
 
   const state = {
     running: false,
@@ -80,7 +94,6 @@ export async function runDownloadGate({
     storageLimited: !initialStatus.readAvailable || initialStatus.writeLimited,
   };
 
-  const prioritySet = new Set(priorityPaths);
   const priorityUrls = manifest.filter((item) => prioritySet.has(item.path)).map((item) => item.url);
   let warmStartTriggered = false;
   function maybeTriggerWarmStart() {
@@ -95,31 +108,53 @@ export async function runDownloadGate({
     return chunkManifest?.files?.[item.path] ?? null;
   }
 
-  for (const item of manifest) {
-    const done = state.cachedSet.has(item.url);
-    const chunkEntry = getChunkEntry(item);
-    if (chunkEntry) {
-      const totalWire = chunkEntry.chunks.reduce((s, c) => s + c.wireBytes, 0);
-      state.itemTotal.set(item.url, totalWire);
-      let verifiedWire = 0;
-      for (const c of chunkEntry.chunks) {
-        const cDone = done || state.cachedChunkKeys.has(c.key);
-        const bytes = cDone ? c.wireBytes : 0;
-        state.chunkLoaded.set(c.key, bytes);
-        verifiedWire += bytes;
+  // 计算每个内容寻址块当前被多少个「尚未缓存的清单文件」引用，防止共享块提前被删
+  function buildRemainingChunkRefs(targetList) {
+    const refs = new Map();
+    if (!chunkManifest) return refs;
+    for (const item of targetList) {
+      if (state.cachedSet.has(item.url)) continue;
+      const entry = getChunkEntry(item);
+      if (!entry) continue;
+      const uniqueKeys = new Set(entry.chunks.map((c) => c.key));
+      for (const k of uniqueKeys) {
+        refs.set(k, (refs.get(k) || 0) + 1);
       }
-      state.itemLoaded.set(item.url, done ? totalWire : verifiedWire);
-    } else {
-      state.itemTotal.set(item.url, item.bytes);
-      state.itemLoaded.set(item.url, done ? item.bytes : 0);
+    }
+    return refs;
+  }
+
+  function syncManifestTotals() {
+    for (const item of manifest) {
+      const done = state.cachedSet.has(item.url);
+      const chunkEntry = getChunkEntry(item);
+      if (chunkEntry) {
+        const totalWire = chunkEntry.chunks.reduce((s, c) => s + c.wireBytes, 0);
+        state.itemTotal.set(item.url, totalWire);
+        let verifiedWire = 0;
+        for (const c of chunkEntry.chunks) {
+          const cDone = done || state.cachedChunkKeys.has(c.key);
+          const prev = state.chunkLoaded.get(c.key) || 0;
+          const bytes = cDone ? c.wireBytes : prev;
+          state.chunkLoaded.set(c.key, bytes);
+          verifiedWire += bytes;
+        }
+        state.itemLoaded.set(item.url, done ? totalWire : verifiedWire);
+      } else {
+        state.itemTotal.set(item.url, item.bytes);
+        if (done) state.itemLoaded.set(item.url, item.bytes);
+        else if (!state.itemLoaded.has(item.url)) state.itemLoaded.set(item.url, 0);
+      }
     }
   }
+
+  syncManifestTotals();
   maybeTriggerWarmStart();
 
   function computeTotals() {
     let loaded = 0;
     let total = 0;
-    for (const item of manifest) {
+    for (const item of gateManifest) {
       const chunkEntry = getChunkEntry(item);
       if (chunkEntry && !state.cachedSet.has(item.url)) {
         let itemSum = 0;
@@ -137,7 +172,7 @@ export async function runDownloadGate({
       }
     }
     const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-    return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: manifest.length };
+    return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: gateManifest.length };
   }
 
   // 无剧透进度显示：正常等待文字严格只显示「加载中…」，百分比独立显示在进度条旁
@@ -181,6 +216,217 @@ export async function runDownloadGate({
     renderProgress();
   }
 
+  // 通用的分块+单文件批量下载引擎（供开局门户与可选 fastStart 后台预加载复用）
+  async function executeItems(targetItems, { isRetry = false, workerConcurrency = concurrency, background = false } = {}) {
+    await chunkManifestPromise;
+    syncManifestTotals();
+
+    const orderedItems = targetItems
+      .filter((item) => !state.cachedSet.has(item.url))
+      .sort((a, b) => {
+        const ap = prioritySet.has(a.path) ? 1 : 0;
+        const bp = prioritySet.has(b.path) ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return (b.bytes || 0) - (a.bytes || 0);
+      });
+
+    // 共享块引用计数涵盖全部未缓存清单项（确保在后台或后续文件用到同块前绝不删除）
+    const chunkRefCount = buildRemainingChunkRefs(manifest);
+    const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
+    const tasks = [];
+    const inFlightChunks = new Map();
+
+    for (const item of orderedItems) {
+      const chunkEntry = getChunkEntry(item);
+      if (chunkEntry) {
+        const tracker = {
+          item,
+          chunkEntry,
+          remaining: chunkEntry.chunks.length,
+          failed: false,
+          reassembling: false,
+        };
+        for (const chunk of chunkEntry.chunks) {
+          if (state.cachedChunkKeys.has(chunk.key)) {
+            tracker.remaining--;
+          } else {
+            tasks.push({ kind: 'chunk', item, chunk, chunkEntry, tracker });
+          }
+        }
+        if (tracker.remaining === 0) {
+          tasks.push({ kind: 'reassemble', item, chunkEntry, tracker });
+        }
+      } else {
+        tasks.push({ kind: 'file', item });
+      }
+    }
+
+    let cursor = 0;
+    let stopForQuota = false;
+    const failedItems = [];
+
+    async function ensureChunkDownloaded(chunk, chunkUrl, onProgress) {
+      if (state.cachedChunkKeys.has(chunk.key)) {
+        return { reused: true, quotaExceeded: false };
+      }
+      if (inFlightChunks.has(chunk.key)) {
+        return await inFlightChunks.get(chunk.key);
+      }
+      const p = downloadAndVerifyChunk(chunk, chunkUrl, { refresh: isRetry, onProgress })
+        .finally(() => { inFlightChunks.delete(chunk.key); });
+      inFlightChunks.set(chunk.key, p);
+      return await p;
+    }
+
+    async function tryReassemble(tracker, recoveredCorrupt = false) {
+      if (tracker.reassembling || tracker.failed || tracker.remaining > 0 || stopForQuota) return;
+      tracker.reassembling = true;
+      try {
+        // 计算重组后仍被其他未缓存文件引用的共享块集合，重组期间严禁删除这些块
+        const uniqueKeys = new Set(tracker.chunkEntry.chunks.map((c) => c.key));
+        const keepChunkKeys = new Set();
+        for (const k of uniqueKeys) {
+          if ((chunkRefCount.get(k) || 0) > 1) keepChunkKeys.add(k);
+        }
+        const res = await reassembleChunkedAsset(tracker.chunkEntry, tracker.item.url, { keepChunkKeys });
+        if (res.quotaExceeded || isCacheWriteLimited()) {
+          stopForQuota = true;
+          state.storageLimited = true;
+          failedItems.push({ item: tracker.item, error: new Error('本地存储空间不足') });
+          return;
+        }
+        for (const k of uniqueKeys) {
+          const nextRef = Math.max(0, (chunkRefCount.get(k) || 1) - 1);
+          chunkRefCount.set(k, nextRef);
+        }
+        for (const deletedKey of res.deletedChunkKeys) {
+          state.cachedChunkKeys.delete(deletedKey);
+        }
+        const totalWire = state.itemTotal.get(tracker.item.url) || tracker.item.bytes;
+        state.itemLoaded.set(tracker.item.url, totalWire);
+        state.cachedSet.add(tracker.item.url);
+        maybeTriggerWarmStart();
+      } catch (error) {
+        console.warn('分块重组失败', tracker.item.path, error);
+        if (error?.corruptChunkKey && !recoveredCorrupt) {
+          const badKey = error.corruptChunkKey;
+          state.cachedChunkKeys.delete(badKey);
+          state.chunkLoaded.set(badKey, 0);
+          const badChunk = tracker.chunkEntry.chunks.find((c) => c.key === badKey);
+          if (badChunk) {
+            const badUrl = canonicalAssetUrl(new URL(chunkBase + badChunk.path, originBase).href);
+            try {
+              const redown = await ensureChunkDownloaded(badChunk, badUrl, (received) => {
+                state.chunkLoaded.set(badChunk.key, Math.min(received, badChunk.wireBytes));
+                if (!background) renderProgress();
+              });
+              if (!redown.quotaExceeded && !isCacheWriteLimited()) {
+                state.cachedChunkKeys.add(badChunk.key);
+                state.chunkLoaded.set(badChunk.key, badChunk.wireBytes);
+                tracker.reassembling = false;
+                await tryReassemble(tracker, true);
+                return;
+              }
+            } catch (redownErr) {
+              console.warn('损坏分块重拉失败', tracker.item.path, badKey, redownErr);
+            }
+          }
+        }
+        tracker.failed = true;
+        failedItems.push({ item: tracker.item, error });
+      } finally {
+        if (!background) renderProgress();
+      }
+    }
+
+    async function worker() {
+      while (cursor < tasks.length && !stopForQuota) {
+        const task = tasks[cursor++];
+        if (task.kind === 'reassemble') {
+          await tryReassemble(task.tracker);
+          continue;
+        }
+        if (task.kind === 'chunk') {
+          const { chunk, tracker } = task;
+          if (tracker.failed) continue;
+          const chunkUrl = canonicalAssetUrl(new URL(chunkBase + chunk.path, originBase).href);
+          try {
+            const res = await ensureChunkDownloaded(chunk, chunkUrl, (received) => {
+              state.chunkLoaded.set(chunk.key, Math.min(received, chunk.wireBytes));
+              if (!background) renderProgress();
+            });
+            if (res.quotaExceeded || isCacheWriteLimited()) {
+              stopForQuota = true;
+              state.storageLimited = true;
+              state.chunkLoaded.set(chunk.key, 0);
+              if (!tracker.failed) {
+                tracker.failed = true;
+                failedItems.push({ item: tracker.item, error: new Error('本地存储空间不足') });
+              }
+              break;
+            }
+            state.cachedChunkKeys.add(chunk.key);
+            state.chunkLoaded.set(chunk.key, chunk.wireBytes);
+            tracker.remaining = Math.max(0, tracker.remaining - 1);
+            if (!background) renderProgress();
+            if (tracker.remaining === 0) {
+              await tryReassemble(tracker);
+            }
+          } catch (error) {
+            console.warn('分块下载失败', tracker.item.path, chunk.key, error);
+            state.chunkLoaded.set(chunk.key, 0);
+            if (!tracker.failed) {
+              tracker.failed = true;
+              failedItems.push({ item: tracker.item, error });
+            }
+            if (!background) renderProgress();
+          }
+          continue;
+        }
+
+        const { item } = task;
+        state.itemLoaded.set(item.url, 0);
+        if (!background) renderProgress();
+        try {
+          await fetcher(item.url, item.label, {
+            refresh: isRetry,
+            asBlob: false,
+            storeInCache: true,
+            discardBody: true,
+            expectedBytes: item.bytes,
+            onProgress(received, contentLength) {
+              if (contentLength > 0) state.itemTotal.set(item.url, Math.max(item.bytes, contentLength));
+              state.itemLoaded.set(item.url, received);
+              if (!background) renderProgress();
+            },
+          });
+          if (isCacheWriteLimited()) {
+            stopForQuota = true;
+            state.storageLimited = true;
+            state.itemLoaded.set(item.url, 0);
+            failedItems.push({ item, error: new Error('本地存储空间不足') });
+            break;
+          }
+          const finalTotal = Math.max(state.itemTotal.get(item.url) || item.bytes, state.itemLoaded.get(item.url) || item.bytes);
+          state.itemTotal.set(item.url, finalTotal);
+          state.itemLoaded.set(item.url, finalTotal);
+          state.cachedSet.add(item.url);
+          maybeTriggerWarmStart();
+        } catch (error) {
+          console.warn('资源下载失败', item.path, error);
+          state.itemLoaded.set(item.url, 0);
+          failedItems.push({ item, error });
+        } finally {
+          if (!background) renderProgress();
+        }
+      }
+    }
+
+    const workerCount = Math.max(1, Math.min(workerConcurrency, tasks.length));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return { stopForQuota, failedItems, requested: orderedItems.length };
+  }
+
   return new Promise((resolve) => {
     let finished = false;
     function enterGame(meta) {
@@ -188,6 +434,21 @@ export async function runDownloadGate({
       finished = true;
       gate.hidden = true;
       onReady();
+      if (fastStartActive && backgroundItems.length > 0 && !meta.onDemandFallback) {
+        const bgStatus = { active: true, done: false, cachedCount: state.cachedSet.size, totalCount: manifest.length };
+        const bgPromise = executeItems(backgroundItems, { isRetry: false, workerConcurrency: 2, background: true })
+          .then((bgRes) => {
+            bgStatus.active = false;
+            bgStatus.done = bgRes.failedItems.length === 0 && !bgRes.stopForQuota;
+            bgStatus.cachedCount = state.cachedSet.size;
+            return bgStatus;
+          })
+          .catch(() => {
+            bgStatus.active = false;
+            return bgStatus;
+          });
+        onBackgroundReady?.({ status: bgStatus, promise: bgPromise });
+      }
       resolve(meta);
     }
 
@@ -201,8 +462,9 @@ export async function runDownloadGate({
           const m = manifest.find((x) => x.url === u);
           if (m) state.itemLoaded.set(u, state.itemTotal.get(u) || m.bytes);
         }
-        if (chunkManifest) {
+        if (canUseChunks) {
           const freshChunks = await listCachedChunkKeys();
+          state.cachedChunkKeys.clear();
           for (const k of freshChunks) state.cachedChunkKeys.add(k);
         }
         if (!freshStatus.readAvailable) {
@@ -213,8 +475,9 @@ export async function runDownloadGate({
           renderProgress('当前环境不支持本地离线缓存。', '');
           return;
         }
-        if (freshStatus.complete) {
-          enterGame({ skipped: false, reusedCache: true, cacheName: ASSET_CACHE_NAME, count: manifest.length });
+        const gateComplete = gateManifest.every((m) => state.cachedSet.has(m.url));
+        if (gateComplete) {
+          enterGame({ skipped: false, reusedCache: true, cacheName: ASSET_CACHE_NAME, count: gateManifest.length, fastStart: fastStartActive });
           return;
         }
       }
@@ -231,171 +494,19 @@ export async function runDownloadGate({
       progressWrap.hidden = false;
       renderProgress();
 
-      // 首幕核心资源优先，其余按 LPT（大文件优先）调度；
-      // 大文件展开为独立的 2 MiB 内容寻址分块任务，按文件逐个聚拢完成并流式重组落盘，不占多份内存
-      const orderedItems = items
-        .filter((item) => !state.cachedSet.has(item.url))
-        .sort((a, b) => {
-          const ap = prioritySet.has(a.path) ? 1 : 0;
-          const bp = prioritySet.has(b.path) ? 1 : 0;
-          if (ap !== bp) return bp - ap;
-          return (b.bytes || 0) - (a.bytes || 0);
-        });
-
-      const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
-      const tasks = [];
-      const pendingReassembly = new Map();
-
-      for (const item of orderedItems) {
-        const chunkEntry = getChunkEntry(item);
-        if (chunkEntry) {
-          const remainingChunks = chunkEntry.chunks.filter((c) => !state.cachedChunkKeys.has(c.key));
-          const tracker = {
-            item,
-            chunkEntry,
-            remaining: remainingChunks.length,
-            failed: false,
-            reassembling: false,
-          };
-          pendingReassembly.set(item.url, tracker);
-          if (remainingChunks.length === 0) {
-            tasks.push({ kind: 'reassemble', item, chunkEntry, tracker });
-          } else {
-            for (const chunk of remainingChunks) {
-              tasks.push({ kind: 'chunk', item, chunk, chunkEntry, tracker });
-            }
-          }
-        } else {
-          tasks.push({ kind: 'file', item });
-        }
-      }
-
-      let cursor = 0;
-      let stopForQuota = false;
-
-      async function tryReassemble(tracker) {
-        if (tracker.reassembling || tracker.failed || tracker.remaining > 0 || stopForQuota) return;
-        tracker.reassembling = true;
-        try {
-          const res = await reassembleChunkedAsset(tracker.chunkEntry, tracker.item.url);
-          if (res.quotaExceeded || isCacheWriteLimited()) {
-            stopForQuota = true;
-            state.storageLimited = true;
-            state.failed.push({ item: tracker.item, error: new Error('本地存储空间不足') });
-            return;
-          }
-          const totalWire = state.itemTotal.get(tracker.item.url) || tracker.item.bytes;
-          state.itemLoaded.set(tracker.item.url, totalWire);
-          state.cachedSet.add(tracker.item.url);
-          maybeTriggerWarmStart();
-        } catch (error) {
-          console.warn('分块重组失败', tracker.item.path, error);
-          tracker.failed = true;
-          state.failed.push({ item: tracker.item, error });
-        } finally {
-          renderProgress();
-        }
-      }
-
-      async function worker() {
-        while (cursor < tasks.length && !stopForQuota) {
-          const task = tasks[cursor++];
-          if (task.kind === 'reassemble') {
-            await tryReassemble(task.tracker);
-            continue;
-          }
-          if (task.kind === 'chunk') {
-            const { chunk, tracker } = task;
-            if (state.cachedChunkKeys.has(chunk.key)) {
-              tracker.remaining = Math.max(0, tracker.remaining - 1);
-              if (tracker.remaining === 0) await tryReassemble(tracker);
-              continue;
-            }
-            const chunkUrl = canonicalAssetUrl(new URL(chunkBase + chunk.path, originBase).href);
-            try {
-              const res = await downloadAndVerifyChunk(chunk, chunkUrl, {
-                refresh: isRetry,
-                onProgress(received) {
-                  state.chunkLoaded.set(chunk.key, Math.min(received, chunk.wireBytes));
-                  renderProgress();
-                },
-              });
-              if (res.quotaExceeded || isCacheWriteLimited()) {
-                stopForQuota = true;
-                state.storageLimited = true;
-                state.chunkLoaded.set(chunk.key, 0);
-                if (!tracker.failed) {
-                  tracker.failed = true;
-                  state.failed.push({ item: tracker.item, error: new Error('本地存储空间不足') });
-                }
-                break;
-              }
-              state.cachedChunkKeys.add(chunk.key);
-              state.chunkLoaded.set(chunk.key, chunk.wireBytes);
-              tracker.remaining = Math.max(0, tracker.remaining - 1);
-              renderProgress();
-              if (tracker.remaining === 0) {
-                await tryReassemble(tracker);
-              }
-            } catch (error) {
-              console.warn('分块下载失败', tracker.item.path, chunk.key, error);
-              state.chunkLoaded.set(chunk.key, 0);
-              if (!tracker.failed) {
-                tracker.failed = true;
-                state.failed.push({ item: tracker.item, error });
-              }
-              renderProgress();
-            }
-            continue;
-          }
-
-          // Standard unchunked small asset (< 4 MiB)
-          const { item } = task;
-          state.itemLoaded.set(item.url, 0);
-          renderProgress();
-          try {
-            await fetcher(item.url, item.label, {
-              refresh: isRetry,
-              asBlob: false,
-              storeInCache: true,
-              discardBody: true,
-              expectedBytes: item.bytes,
-              onProgress(received, contentLength) {
-                if (contentLength > 0) state.itemTotal.set(item.url, Math.max(item.bytes, contentLength));
-                state.itemLoaded.set(item.url, received);
-                renderProgress();
-              },
-            });
-            if (isCacheWriteLimited()) {
-              stopForQuota = true;
-              state.storageLimited = true;
-              state.itemLoaded.set(item.url, 0);
-              state.failed.push({ item, error: new Error('本地存储空间不足') });
-              break;
-            }
-            const finalTotal = Math.max(state.itemTotal.get(item.url) || item.bytes, state.itemLoaded.get(item.url) || item.bytes);
-            state.itemTotal.set(item.url, finalTotal);
-            state.itemLoaded.set(item.url, finalTotal);
-            state.cachedSet.add(item.url);
-            maybeTriggerWarmStart();
-          } catch (error) {
-            console.warn('资源下载失败', item.path, error);
-            state.itemLoaded.set(item.url, 0);
-            state.failed.push({ item, error });
-          } finally {
-            renderProgress();
-          }
-        }
-      }
-
-      const workerCount = Math.max(1, Math.min(concurrency, tasks.length));
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      const { stopForQuota, failedItems, requested } = await executeItems(items, {
+        isRetry,
+        workerConcurrency: concurrency,
+        background: false,
+      });
+      state.failed = failedItems;
       state.running = false;
       recordTiming('download', isRetry ? 'retry-batch' : 'initial-batch', performance.now() - batchStart, {
-        requested: orderedItems.length,
+        requested,
         cached: state.cachedSet.size,
         failed: state.failed.length,
         usedChunkedDownload: Boolean(chunkManifest),
+        fastStart: fastStartActive,
       });
 
       if (stopForQuota || isCacheWriteLimited()) {
@@ -422,18 +533,19 @@ export async function runDownloadGate({
         skipped: false,
         reusedCache: false,
         cacheName: ASSET_CACHE_NAME,
-        count: manifest.length,
+        count: gateManifest.length,
         usedChunkedDownload: Boolean(chunkManifest),
+        fastStart: fastStartActive,
       });
     }
 
     startButton.addEventListener('click', () => {
-      void runBatch(manifest, false);
+      void runBatch(gateManifest, false);
     });
     retryButton.addEventListener('click', () => {
       const retryItems = state.storageLimited
-        ? manifest.filter((item) => !state.cachedSet.has(item.url))
-        : (state.failed.length ? state.failed.map((f) => f.item) : manifest);
+        ? gateManifest.filter((item) => !state.cachedSet.has(item.url))
+        : (state.failed.length ? state.failed.map((f) => f.item) : gateManifest);
       void runBatch(retryItems, true);
     });
     continueButton?.addEventListener('click', () => {
