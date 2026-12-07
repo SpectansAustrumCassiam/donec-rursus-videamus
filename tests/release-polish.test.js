@@ -104,8 +104,12 @@ test('download gate shows exact "加载中…" with separate progress bar percen
     indexHtml.includes('资源下载完成后进入游戏，游戏结束后会自动清除本次下载的资源'),
     'index.html must keep exact auto-cleanup notice',
   );
-  assert.ok(indexHtml.includes('按场景加载继续玩'), 'index.html must keep on-demand fallback button');
+  assert.ok(!indexHtml.includes('按场景加载继续玩'), 'index.html must remove on-demand fallback button');
+  assert.ok(!indexHtml.includes('download-continue'), 'index.html must remove download-continue element');
   assert.ok(indexHtml.includes('id="download-progress-percent"'), 'percentage must be separate element on progress bar');
+
+  const mainJs = await fs.readFile(path.join(ROOT, 'src/main.js'), 'utf8');
+  assert.ok(!mainJs.includes('fastStart'), 'main.js must remove ?fastStart bypass');
 
   const downloadGate = await fs.readFile(path.join(ROOT, 'src/download-gate.js'), 'utf8');
   assert.ok(!downloadGate.includes('当前：'), 'must not display current downloading item name');
@@ -116,17 +120,24 @@ test('download gate shows exact "加载中…" with separate progress bar percen
   const prevLoc = globalThis.location;
   const prevCaches = globalThis.caches;
 
+  const stored = new Map();
   try {
     globalThis.caches = {
       async open() {
         return {
-          async keys() { return []; },
-          async match() { return undefined; },
-          async put() {},
+          async keys() { return [...stored.keys()].map(url => ({ url })); },
+          async match(k) {
+            const buf = stored.get(typeof k === 'string' ? k : k.url);
+            return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+          },
+          async put(k, res) {
+            stored.set(typeof k === 'string' ? k : k.url, new Uint8Array(await res.arrayBuffer()));
+          },
+          async delete(k) { return stored.delete(typeof k === 'string' ? k : k.url); },
         };
       },
       async keys() { return []; },
-      async delete() { return true; },
+      async delete() { stored.clear(); return true; },
     };
     function makeEl(id) {
       const listeners = new Map();
@@ -138,7 +149,7 @@ test('download gate shows exact "加载中…" with separate progress bar percen
       };
     }
     const els = new Map([
-      'download-gate', 'download-start', 'download-retry', 'download-continue',
+      'download-gate', 'download-start', 'download-retry',
       'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
       'download-status', 'download-detail', 'download-note',
     ].map(id => [id, makeEl(id)]));
@@ -171,6 +182,7 @@ test('download gate shows exact "加载中…" with separate progress bar percen
         seenPercents.add(els.get('download-progress-percent').textContent);
         opts.onProgress?.(item.bytes, item.bytes);
         seenPercents.add(els.get('download-progress-percent').textContent);
+        stored.set(url, new Uint8Array([1]));
         return null;
       },
     });
@@ -377,17 +389,24 @@ test('runDownloadGate downloads priority first-act assets first and fires onWarm
   const prevLoc = globalThis.location;
   const prevCaches = globalThis.caches;
 
+  const stored = new Map();
   try {
     globalThis.caches = {
       async open() {
         return {
-          async keys() { return []; },
-          async match() { return undefined; },
-          async put() {},
+          async keys() { return [...stored.keys()].map(url => ({ url })); },
+          async match(k) {
+            const buf = stored.get(typeof k === 'string' ? k : k.url);
+            return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+          },
+          async put(k, res) {
+            stored.set(typeof k === 'string' ? k : k.url, new Uint8Array(await res.arrayBuffer()));
+          },
+          async delete(k) { return stored.delete(typeof k === 'string' ? k : k.url); },
         };
       },
       async keys() { return []; },
-      async delete() { return true; },
+      async delete() { stored.clear(); return true; },
     };
     function makeEl(id) {
       const listeners = new Map();
@@ -399,7 +418,7 @@ test('runDownloadGate downloads priority first-act assets first and fires onWarm
       };
     }
     const els = new Map([
-      'download-gate', 'download-start', 'download-retry', 'download-continue',
+      'download-gate', 'download-start', 'download-retry',
       'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
       'download-status', 'download-detail', 'download-note',
     ].map(id => [id, makeEl(id)]));
@@ -424,6 +443,7 @@ test('runDownloadGate downloads priority first-act assets first and fires onWarm
       onReady() { events.push('ready'); },
       async fetcher(url) {
         events.push(`fetch:${url.split('/').pop()}`);
+        stored.set(url, new Uint8Array([1]));
         return null;
       },
     });
@@ -1074,7 +1094,7 @@ test('shared content-addressed chunks stay persisted until all referencing files
   }
 });
 
-test('opt-in fastStart mode enters after first-act priority assets and preloads remaining acts in background', async () => {
+test('final persistent-cache audit detects mid-download cache eviction and re-downloads missing item before entering', async () => {
   const prevFetch = globalThis.fetch;
   const prevCaches = globalThis.caches;
   const prevDoc = globalThis.document;
@@ -1102,7 +1122,7 @@ test('opt-in fastStart mode enters after first-act priority assets and preloads 
   };
   const els = new Map();
   for (const id of [
-    'download-gate', 'download-start', 'download-retry', 'download-continue',
+    'download-gate', 'download-start', 'download-retry',
     'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
     'download-status', 'download-detail', 'download-note',
   ]) {
@@ -1122,39 +1142,273 @@ test('opt-in fastStart mode enters after first-act priority assets and preloads 
     resetCacheWriteLimit();
 
     const fetched = [];
+    let evictedOnce = false;
     globalThis.fetch = async (url) => {
-      fetched.push(String(url));
-      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { 'content-length': '4' } });
+      const s = String(url).split('?')[0];
+      fetched.push(s);
+      // 模拟下载第二项时，系统清理了第一项的持久缓存
+      if (s.endsWith('/b.glb') && !evictedOnce) {
+        evictedOnce = true;
+        for (const store of buckets.values()) store.delete('http://localhost/models/a.glb');
+      }
+      const bytes = new Uint8Array(s.endsWith('/a.glb') ? 8 : 4);
+      return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
     };
 
     const miniManifest = [
-      { path: 'models/fox.glb', url: 'http://localhost/models/fox.glb', label: '首幕', bytes: 4 },
-      { path: 'models/later.glb', url: 'http://localhost/models/later.glb', label: '后幕', bytes: 4 },
+      { path: 'models/a.glb', url: 'http://localhost/models/a.glb', label: 'A', bytes: 8 },
+      { path: 'models/b.glb', url: 'http://localhost/models/b.glb', label: 'B', bytes: 4 },
     ];
-    let readyAtFetchCount = 0;
-    let bgHandle = null;
+    let entered = false;
     const p = runDownloadGate({
       manifest: miniManifest,
-      priorityPaths: ['models/fox.glb'],
-      fastStart: true,
+      concurrency: 1,
       useChunkedDownload: false,
-      onReady() { readyAtFetchCount = fetched.length; },
-      onBackgroundReady(h) { bgHandle = h; },
+      onReady() { entered = true; },
     });
     await new Promise(r => setTimeout(r, 10));
     els.get('download-start').click();
-    const res = await p;
+    await p;
 
-    assert.equal(res.fastStart, true);
-    assert.equal(readyAtFetchCount, 1, 'fastStart must enter immediately after first-act priority asset');
-    assert.ok(bgHandle, 'background preload handle must be started');
-    const bgDone = await bgHandle.promise;
-    assert.equal(bgDone.done, true);
-    assert.equal(bgDone.cachedCount, 2, 'background preload must finish caching remaining acts');
+    assert.equal(entered, true);
+    assert.equal(fetched.filter(u => u.endsWith('/a.glb')).length, 2, 'evicted item must be detected and re-downloaded before entering');
+    assert.ok(await readCachedAsset('http://localhost/models/a.glb'), 'a.glb must exist on disk at entry');
+    assert.ok(await readCachedAsset('http://localhost/models/b.glb'), 'b.glb must exist on disk at entry');
   } finally {
     globalThis.fetch = prevFetch;
     globalThis.caches = prevCaches;
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
+  }
+});
+
+test('same-tab sessionStorage reload auto-resumes partial chunks without re-clicking and clears intent on completion', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevSession = globalThis.sessionStorage;
+
+  const buckets = new Map();
+  globalThis.caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const buf = store.get(typeof key === 'string' ? key : key.url);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, res) {
+          store.set(typeof key === 'string' ? key : key.url, new Uint8Array(await res.arrayBuffer()));
+        },
+        async delete(key) { return store.delete(typeof key === 'string' ? key : key.url); },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+  const sessionMap = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => sessionMap.get(k) ?? null,
+    setItem: (k, v) => { sessionMap.set(k, String(v)); },
+    removeItem: (k) => { sessionMap.delete(k); },
+  };
+  function makeDom() {
+    const els = new Map();
+    for (const id of [
+      'download-gate', 'download-start', 'download-retry',
+      'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+      'download-status', 'download-detail', 'download-note',
+    ]) {
+      const listeners = new Map();
+      els.set(id, {
+        id, hidden: false, textContent: '', style: {},
+        setAttribute() {},
+        addEventListener(t, fn) { listeners.set(t, fn); },
+        click() { listeners.get('click')?.(); },
+      });
+    }
+    return { els, doc: { baseURI: 'http://localhost/', getElementById: id => els.get(id) ?? null } };
+  }
+
+  try {
+    globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    const c1 = new Uint8Array([1, 2, 3, 4]);
+    const c2 = new Uint8Array([5, 6, 7, 8]);
+    const full = new Uint8Array([...c1, ...c2]);
+    const [h1, h2, hFull] = await Promise.all([sha256Hex(c1), sha256Hex(c2), sha256Hex(full)]);
+    const chunkManifest = {
+      version: 'v1-9227075',
+      files: {
+        'models/resume.glb': {
+          path: 'models/resume.glb', bytes: 8, sha256: hFull, contentType: 'model/gltf-binary',
+          chunks: [
+            { key: h1.slice(0, 16), path: `assets/chunks/${h1.slice(0, 16)}.bin`, sha256: h1, rawBytes: 4, wireBytes: 4, gz: false },
+            { key: h2.slice(0, 16), path: `assets/chunks/${h2.slice(0, 16)}.bin`, sha256: h2, rawBytes: 4, wireBytes: 4, gz: false },
+          ],
+        },
+      },
+    };
+    const wire = new Map([
+      [`assets/chunks/${h1.slice(0, 16)}.bin`, c1],
+      [`assets/chunks/${h2.slice(0, 16)}.bin`, c2],
+    ]);
+    const miniManifest = [{ path: 'models/resume.glb', url: 'http://localhost/models/resume.glb', label: '续传', bytes: 8 }];
+
+    // 第一次打开：点击下载，块 1 成功落盘，块 2 失败模拟切后台冻结/中断
+    const { els: els1, doc: doc1 } = makeDom();
+    globalThis.document = doc1;
+    globalThis.fetch = async (url) => {
+      const rel = String(url).replace('http://localhost/', '').split('?')[0];
+      if (rel.includes(h2.slice(0, 16))) return new Response(null, { status: 400 });
+      return new Response(wire.get(rel), { status: 200 });
+    };
+    const p1 = runDownloadGate({
+      manifest: miniManifest, concurrency: 1, useChunkedDownload: true, chunkBase: '/', chunkManifestOverride: chunkManifest, onReady() {},
+    });
+    await new Promise(r => setTimeout(r, 15));
+    els1.get('download-start').click();
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(sessionMap.get('drv-preload-intent-v1'), '1', 'clicking start must persist same-tab download intent');
+    void p1;
+
+    // 模拟同标签重载：无需再点击任何按钮，自动接着已有块 1 续下块 2 并进入游戏
+    const { doc: doc2 } = makeDom();
+    globalThis.document = doc2;
+    const reloadFetches = [];
+    globalThis.fetch = async (url) => {
+      const rel = String(url).replace('http://localhost/', '').split('?')[0];
+      reloadFetches.push(rel);
+      return new Response(wire.get(rel), { status: 200 });
+    };
+    let entered = false;
+    await runDownloadGate({
+      manifest: miniManifest, concurrency: 1, useChunkedDownload: true, chunkBase: '/', chunkManifestOverride: chunkManifest,
+      onReady() { entered = true; },
+    });
+    assert.equal(entered, true, 'same-tab reload must auto-resume and enter without clicking again');
+    assert.equal(reloadFetches.some(r => r.includes(h1.slice(0, 16))), false, 'reload auto-resume must reuse persisted chunk 1');
+    assert.equal(sessionMap.has('drv-preload-intent-v1'), false, 'download intent must be cleared once entered');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.sessionStorage = prevSession;
+  }
+});
+
+test('visibilitychange and online events auto-resume missing items without re-clicking and detach on entry', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevCaches = globalThis.caches;
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  const prevSession = globalThis.sessionStorage;
+
+  const buckets = new Map();
+  globalThis.caches = {
+    async open(name) {
+      if (!buckets.has(name)) buckets.set(name, new Map());
+      const store = buckets.get(name);
+      return {
+        async keys() { return [...store.keys()].map(url => ({ url })); },
+        async match(key) {
+          const buf = store.get(typeof key === 'string' ? key : key.url);
+          return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
+        },
+        async put(key, res) {
+          store.set(typeof key === 'string' ? key : key.url, new Uint8Array(await res.arrayBuffer()));
+        },
+        async delete(key) { return store.delete(typeof key === 'string' ? key : key.url); },
+      };
+    },
+    async keys() { return [...buckets.keys()]; },
+    async delete(name) { return buckets.delete(name); },
+  };
+  const sessionMap = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => sessionMap.get(k) ?? null,
+    setItem: (k, v) => { sessionMap.set(k, String(v)); },
+    removeItem: (k) => { sessionMap.delete(k); },
+  };
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const els = new Map();
+  for (const id of [
+    'download-gate', 'download-start', 'download-retry',
+    'download-progress-wrap', 'download-progress-bar', 'download-progress-percent',
+    'download-status', 'download-detail', 'download-note',
+  ]) {
+    const listeners = new Map();
+    els.set(id, {
+      id, hidden: false, textContent: '', style: {},
+      setAttribute() {},
+      addEventListener(t, fn) { listeners.set(t, fn); },
+      click() { listeners.get('click')?.(); },
+    });
+  }
+  globalThis.document = {
+    baseURI: 'http://localhost/',
+    hidden: false,
+    getElementById: id => els.get(id) ?? null,
+    addEventListener(t, fn) { docListeners.set(t, fn); },
+    removeEventListener(t, fn) { if (docListeners.get(t) === fn) docListeners.delete(t); },
+  };
+  globalThis.window = {
+    addEventListener(t, fn) { winListeners.set(t, fn); },
+    removeEventListener(t, fn) { if (winListeners.get(t) === fn) winListeners.delete(t); },
+  };
+  globalThis.location = { href: 'http://localhost/', protocol: 'http:' };
+
+  try {
+    await clearGameAssetCache();
+    resetCacheWriteLimit();
+
+    let failSecond = true;
+    const fetched = [];
+    globalThis.fetch = async (url) => {
+      const s = String(url).split('?')[0];
+      fetched.push(s);
+      if (s.endsWith('/b.glb') && failSecond) return new Response(null, { status: 400 });
+      const bytes = new Uint8Array(s.endsWith('/a.glb') ? 8 : 4);
+      return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
+    };
+    const miniManifest = [
+      { path: 'models/a.glb', url: 'http://localhost/models/a.glb', label: 'A', bytes: 8 },
+      { path: 'models/b.glb', url: 'http://localhost/models/b.glb', label: 'B', bytes: 4 },
+    ];
+    let entered = false;
+    const p = runDownloadGate({
+      manifest: miniManifest, concurrency: 1, useChunkedDownload: false,
+      onReady() { entered = true; },
+    });
+    await new Promise(r => setTimeout(r, 10));
+    els.get('download-start').click();
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(entered, false);
+    assert.equal(els.get('download-retry').hidden, false);
+
+    // 模拟切回前台 (visibilitychange) 自动续下缺失的 b.glb，无需再点按钮
+    failSecond = false;
+    docListeners.get('visibilitychange')?.();
+    await p;
+
+    assert.equal(entered, true);
+    assert.equal(fetched.filter(u => u.endsWith('/a.glb')).length, 1, 'auto-resume must not re-download cached a.glb');
+    assert.equal(docListeners.size, 0, 'document lifecycle listeners must detach on entry');
+    assert.equal(winListeners.size, 0, 'window lifecycle listeners must detach on entry');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.caches = prevCaches;
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+    globalThis.sessionStorage = prevSession;
   }
 });

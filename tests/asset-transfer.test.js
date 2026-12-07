@@ -69,7 +69,6 @@ function createFakeGateDom() {
     'download-gate': makeEl('download-gate', true),
     'download-start': makeEl('download-start', false),
     'download-retry': makeEl('download-retry', true),
-    'download-continue': makeEl('download-continue', true),
     'download-progress-wrap': makeEl('download-progress-wrap', true),
     'download-progress-bar': makeEl('download-progress-bar', false),
     'download-status': makeEl('download-status', false),
@@ -190,12 +189,13 @@ test('QuotaExceededError on second write preserves reading first on-disk item an
   }
 });
 
-test('download gate halts full pre-download on QuotaExceededError and offers on-demand continue + retry', async (t) => {
+test('download gate halts full pre-download on QuotaExceededError, refuses on-demand entry, preserves cached items, and resumes on retry', async (t) => {
   const prevCaches = globalThis.caches;
   const prevDoc = globalThis.document;
   const prevLoc = globalThis.location;
+  let blockQuota = true;
   const fake = createFakeCacheStorage({
-    failPutPredicate: (key) => key.endsWith('/item-2.glb'),
+    failPutPredicate: (key) => blockQuota && key.endsWith('/item-2.glb'),
   });
   const { els, document: fakeDoc } = createFakeGateDom();
   globalThis.caches = fake;
@@ -219,26 +219,29 @@ test('download gate halts full pre-download on QuotaExceededError and offers on-
       onReady: () => { entered = true; },
       concurrency: 1,
       manifest: miniManifest,
+      useChunkedDownload: false,
     });
     await new Promise((r) => setTimeout(r, 10));
     els['download-start'].click();
     await new Promise((r) => setTimeout(r, 40));
 
-    // 在第 2 项触发 QuotaExceededError 后立即停止，不再继续拉取第 3、4 项
+    // 在第 2 项触发 QuotaExceededError 后立即停止，不再继续拉取第 3、4 项，也不提供按场景兜底放行
     assert.equal(fetchedUrls.length, 2);
-    assert.equal(els['download-continue'].hidden, false);
     assert.equal(els['download-retry'].hidden, false);
     assert.equal(entered, false);
+    assert.match(els['download-detail'].textContent, /系统浏览器|存储空间/);
+    assert.match(els['download-note'].textContent, /已保留/);
     // 第 1 项已落盘且仍可读出
     assert.deepEqual([...new Uint8Array(await readCachedAsset('http://localhost/item-1.glb'))], [1, 2, 3, 4]);
     assert.equal(await readCachedAsset('http://localhost/item-2.glb'), null);
 
-    // 点击「按场景加载继续玩」正常进入游戏
-    els['download-continue'].click();
+    // 清理空间后点击重试：只补齐未落盘项，不重下 item-1，全部核验落盘后才放行
+    blockQuota = false;
+    els['download-retry'].click();
     const result = await gatePromise;
     assert.equal(entered, true);
-    assert.equal(result.onDemandFallback, true);
-    assert.equal(result.cachedCount, 1);
+    assert.equal(result.count, 4);
+    assert.equal(fetchedUrls.filter((u) => u.includes('item-1.glb')).length, 1);
   } finally {
     globalThis.caches = prevCaches;
     globalThis.document = prevDoc;
@@ -267,7 +270,7 @@ test('manifest contains all 55 original assets and never requests .glb.gz', asyn
   assert.match(requested[0], /%E9%BE%99%E6%A4%85\.glb$/);
 });
 
-test('unsupported Cache Storage offers on-demand continue without JS memory accumulation or throwing', async () => {
+test('unsupported Cache Storage refuses on-demand entry and prompts user to open in system browser', async () => {
   const prevCaches = globalThis.caches;
   const prevDoc = globalThis.document;
   const prevLoc = globalThis.location;
@@ -287,13 +290,13 @@ test('unsupported Cache Storage offers on-demand continue without JS memory accu
     });
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(els['download-start'].hidden, true);
-    assert.equal(els['download-continue'].hidden, false);
     assert.equal(els['download-retry'].hidden, false);
-    els['download-continue'].click();
-    const res = await gatePromise;
-    assert.equal(entered, true);
-    assert.equal(res.onDemandFallback, true);
+    assert.equal(entered, false);
+    assert.match(els['download-status'].textContent, /不支持离线资源缓存/);
+    assert.match(els['download-note'].textContent, /系统浏览器/);
 
+    // 切到支持 Cache Storage 的环境并重检，不抛出异常
+    void gatePromise;
     const cleared = await clearGameAssetCache();
     assert.equal(cleared.cleared, true);
   } finally {

@@ -385,7 +385,7 @@ button:disabled { cursor: wait; opacity: .62; }
   gap: .75rem;
   margin-top: .25rem;
 }
-#download-start, #download-retry, #download-continue {
+#download-start, #download-retry {
   min-height: 44px;
   padding: .62em 1.5em;
   border-radius: 8px;
@@ -396,8 +396,8 @@ button:disabled { cursor: wait; opacity: .62; }
   letter-spacing: .12em;
   transition: background .16s ease-out, transform .12s ease-out;
 }
-#download-start:hover, #download-retry:hover, #download-continue:hover { background: #3a2f33; }
-#download-start:active, #download-retry:active, #download-continue:active { transform: scale(.98); }
+#download-start:hover, #download-retry:hover { background: #3a2f33; }
+#download-start:active, #download-retry:active { transform: scale(.98); }
 @media (max-height: 440px) {
   .download-gate-card { gap: .45rem; padding: .95rem 1.35rem; }
 }

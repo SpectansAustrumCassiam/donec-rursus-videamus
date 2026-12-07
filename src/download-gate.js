@@ -16,13 +16,29 @@ import {
 import { recordTiming } from './perf-timing.js';
 
 const DOWNLOAD_CONCURRENCY = 6;
+const SESSION_INTENT_KEY = 'drv-preload-intent-v1';
+const MAX_AUTO_RESUMES = 4;
+
+function readSessionIntent() {
+  try {
+    return globalThis.sessionStorage?.getItem(SESSION_INTENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionIntent(active) {
+  try {
+    if (!globalThis.sessionStorage) return;
+    if (active) globalThis.sessionStorage.setItem(SESSION_INTENT_KEY, '1');
+    else globalThis.sessionStorage.removeItem(SESSION_INTENT_KEY);
+  } catch {}
+}
 
 export async function runDownloadGate({
   onReady,
   onWarmStart = null,
-  onBackgroundReady = null,
   priorityPaths = [],
-  fastStart = false,
   concurrency = DOWNLOAD_CONCURRENCY,
   manifest = getGameAssetManifest(),
   fetcher = fetchAsset,
@@ -33,7 +49,6 @@ export async function runDownloadGate({
   const gate = document.getElementById('download-gate');
   const startButton = document.getElementById('download-start');
   const retryButton = document.getElementById('download-retry');
-  const continueButton = document.getElementById('download-continue');
   const progressWrap = document.getElementById('download-progress-wrap');
   const progressBar = document.getElementById('download-progress-bar');
   const progressPercent = document.getElementById('download-progress-percent');
@@ -44,6 +59,7 @@ export async function runDownloadGate({
   // Offline single-file build (file://) does not perform network pre-download.
   if (!gate || globalThis.location?.protocol === 'file:') {
     if (gate) gate.hidden = true;
+    writeSessionIntent(false);
     onReady();
     return { skipped: true, cacheName: ASSET_CACHE_NAME };
   }
@@ -53,6 +69,7 @@ export async function runDownloadGate({
   // Resume / same-version cache hit: skip re-downloading and enter immediately.
   if (initialStatus.complete) {
     gate.hidden = true;
+    writeSessionIntent(false);
     onReady();
     return { skipped: false, reusedCache: true, cacheName: ASSET_CACHE_NAME };
   }
@@ -60,14 +77,6 @@ export async function runDownloadGate({
   gate.hidden = false;
 
   const prioritySet = new Set(priorityPaths);
-  const fastStartActive = Boolean(fastStart && prioritySet.size > 0);
-  const gateManifest = fastStartActive
-    ? manifest.filter((item) => prioritySet.has(item.path))
-    : manifest;
-  const backgroundItems = fastStartActive
-    ? manifest.filter((item) => !prioritySet.has(item.path))
-    : [];
-
   const hasLargeAssets = manifest.some((item) => item.bytes >= 4 * 1024 * 1024);
   const canUseChunks = Boolean(
     useChunkedDownload &&
@@ -79,7 +88,7 @@ export async function runDownloadGate({
   // 本地磁盘读分块目录 (<2ms)，绝不阻塞按钮显示与事件绑定；网络拉取 chunk-manifest.json 并发进行
   const cachedChunkKeys = canUseChunks ? await listCachedChunkKeys() : new Set();
   let chunkManifest = chunkManifestOverride ?? null;
-  let chunkManifestPromise = canUseChunks && !chunkManifest
+  const chunkManifestPromise = canUseChunks && !chunkManifest
     ? fetchChunkManifest(chunkBase).then((m) => { chunkManifest = m; syncManifestTotals(); renderProgress(); return m; })
     : Promise.resolve(chunkManifest);
 
@@ -92,6 +101,7 @@ export async function runDownloadGate({
     itemTotal: new Map(),
     chunkLoaded: new Map(),
     storageLimited: !initialStatus.readAvailable || initialStatus.writeLimited,
+    autoResumeCount: 0,
   };
 
   const priorityUrls = manifest.filter((item) => prioritySet.has(item.path)).map((item) => item.url);
@@ -134,8 +144,7 @@ export async function runDownloadGate({
         let verifiedWire = 0;
         for (const c of chunkEntry.chunks) {
           const cDone = done || state.cachedChunkKeys.has(c.key);
-          const prev = state.chunkLoaded.get(c.key) || 0;
-          const bytes = cDone ? c.wireBytes : prev;
+          const bytes = cDone ? c.wireBytes : (state.running ? (state.chunkLoaded.get(c.key) || 0) : 0);
           state.chunkLoaded.set(c.key, bytes);
           verifiedWire += bytes;
         }
@@ -143,7 +152,7 @@ export async function runDownloadGate({
       } else {
         state.itemTotal.set(item.url, item.bytes);
         if (done) state.itemLoaded.set(item.url, item.bytes);
-        else if (!state.itemLoaded.has(item.url)) state.itemLoaded.set(item.url, 0);
+        else if (!state.running) state.itemLoaded.set(item.url, 0);
       }
     }
   }
@@ -154,7 +163,7 @@ export async function runDownloadGate({
   function computeTotals() {
     let loaded = 0;
     let total = 0;
-    for (const item of gateManifest) {
+    for (const item of manifest) {
       const chunkEntry = getChunkEntry(item);
       if (chunkEntry && !state.cachedSet.has(item.url)) {
         let itemSum = 0;
@@ -172,7 +181,7 @@ export async function runDownloadGate({
       }
     }
     const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-    return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: gateManifest.length };
+    return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: manifest.length };
   }
 
   // 无剧透进度显示：正常等待文字严格只显示「加载中…」，百分比独立显示在进度条旁
@@ -199,25 +208,40 @@ export async function runDownloadGate({
     progressWrap.hidden = false;
   }
 
-  // 初始即不支持 Cache Storage 时：不把资源塞进 JS 内存，直接给出可恢复选项
-  if (!initialStatus.readAvailable) {
+  function showUnsupportedCacheNotice() {
     startButton.hidden = true;
-    if (continueButton) continueButton.hidden = false;
-    if (retryButton) {
-      retryButton.textContent = '重新检测缓存';
-      retryButton.hidden = false;
-    }
+    retryButton.textContent = '重新检测缓存';
+    retryButton.hidden = false;
     if (noteLine) {
       noteLine.hidden = false;
-      noteLine.textContent = '当前环境不支持本地离线缓存，可按场景加载继续游玩。';
+      noteLine.textContent = '请改用系统浏览器（如 Safari / Chrome）打开本页面。';
     }
-    renderProgress('当前环境不支持本地离线缓存。', '');
+    renderProgress('当前浏览器不支持离线资源缓存，无法进入游戏。', '请改用系统浏览器打开后重新下载。');
+  }
+
+  // 初始即不支持 Cache Storage 时：严格拒绝按幕网络回退，引导改用系统浏览器
+  if (!initialStatus.readAvailable) {
+    writeSessionIntent(false);
+    showUnsupportedCacheNotice();
   } else {
     renderProgress();
   }
 
-  // 通用的分块+单文件批量下载引擎（供开局门户与可选 fastStart 后台预加载复用）
-  async function executeItems(targetItems, { isRetry = false, workerConcurrency = concurrency, background = false } = {}) {
+  async function refreshPersistentStateFromDisk() {
+    const freshStatus = await inspectCacheStatus(manifest);
+    // 严格以磁盘真实缓存替换内存集合，绝不用旧 cachedSet 合并掩盖已被系统清理的资源
+    state.cachedSet = new Set(freshStatus.cachedSet);
+    if (canUseChunks && freshStatus.readAvailable) {
+      const freshChunks = await listCachedChunkKeys();
+      state.cachedChunkKeys = new Set(freshChunks);
+    } else {
+      state.cachedChunkKeys = new Set();
+    }
+    syncManifestTotals();
+    return freshStatus;
+  }
+
+  async function executeItems(targetItems, { isRetry = false, workerConcurrency = concurrency } = {}) {
     await chunkManifestPromise;
     syncManifestTotals();
 
@@ -230,7 +254,6 @@ export async function runDownloadGate({
         return (b.bytes || 0) - (a.bytes || 0);
       });
 
-    // 共享块引用计数涵盖全部未缓存清单项（确保在后台或后续文件用到同块前绝不删除）
     const chunkRefCount = buildRemainingChunkRefs(manifest);
     const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
     const tasks = [];
@@ -282,7 +305,6 @@ export async function runDownloadGate({
       if (tracker.reassembling || tracker.failed || tracker.remaining > 0 || stopForQuota) return;
       tracker.reassembling = true;
       try {
-        // 计算重组后仍被其他未缓存文件引用的共享块集合，重组期间严禁删除这些块
         const uniqueKeys = new Set(tracker.chunkEntry.chunks.map((c) => c.key));
         const keepChunkKeys = new Set();
         for (const k of uniqueKeys) {
@@ -318,7 +340,7 @@ export async function runDownloadGate({
             try {
               const redown = await ensureChunkDownloaded(badChunk, badUrl, (received) => {
                 state.chunkLoaded.set(badChunk.key, Math.min(received, badChunk.wireBytes));
-                if (!background) renderProgress();
+                renderProgress();
               });
               if (!redown.quotaExceeded && !isCacheWriteLimited()) {
                 state.cachedChunkKeys.add(badChunk.key);
@@ -335,7 +357,7 @@ export async function runDownloadGate({
         tracker.failed = true;
         failedItems.push({ item: tracker.item, error });
       } finally {
-        if (!background) renderProgress();
+        renderProgress();
       }
     }
 
@@ -353,7 +375,7 @@ export async function runDownloadGate({
           try {
             const res = await ensureChunkDownloaded(chunk, chunkUrl, (received) => {
               state.chunkLoaded.set(chunk.key, Math.min(received, chunk.wireBytes));
-              if (!background) renderProgress();
+              renderProgress();
             });
             if (res.quotaExceeded || isCacheWriteLimited()) {
               stopForQuota = true;
@@ -368,7 +390,7 @@ export async function runDownloadGate({
             state.cachedChunkKeys.add(chunk.key);
             state.chunkLoaded.set(chunk.key, chunk.wireBytes);
             tracker.remaining = Math.max(0, tracker.remaining - 1);
-            if (!background) renderProgress();
+            renderProgress();
             if (tracker.remaining === 0) {
               await tryReassemble(tracker);
             }
@@ -379,14 +401,14 @@ export async function runDownloadGate({
               tracker.failed = true;
               failedItems.push({ item: tracker.item, error });
             }
-            if (!background) renderProgress();
+            renderProgress();
           }
           continue;
         }
 
         const { item } = task;
         state.itemLoaded.set(item.url, 0);
-        if (!background) renderProgress();
+        renderProgress();
         try {
           await fetcher(item.url, item.label, {
             refresh: isRetry,
@@ -397,7 +419,7 @@ export async function runDownloadGate({
             onProgress(received, contentLength) {
               if (contentLength > 0) state.itemTotal.set(item.url, Math.max(item.bytes, contentLength));
               state.itemLoaded.set(item.url, received);
-              if (!background) renderProgress();
+              renderProgress();
             },
           });
           if (isCacheWriteLimited()) {
@@ -417,7 +439,7 @@ export async function runDownloadGate({
           state.itemLoaded.set(item.url, 0);
           failedItems.push({ item, error });
         } finally {
-          if (!background) renderProgress();
+          renderProgress();
         }
       }
     }
@@ -429,57 +451,55 @@ export async function runDownloadGate({
 
   return new Promise((resolve) => {
     let finished = false;
+    let batchActive = false;
+    let resumeRequested = false;
+    let detachLifecycle = () => {};
+
     function enterGame(meta) {
       if (finished) return;
       finished = true;
+      detachLifecycle();
+      writeSessionIntent(false);
       gate.hidden = true;
       onReady();
-      if (fastStartActive && backgroundItems.length > 0 && !meta.onDemandFallback) {
-        const bgStatus = { active: true, done: false, cachedCount: state.cachedSet.size, totalCount: manifest.length };
-        const bgPromise = executeItems(backgroundItems, { isRetry: false, workerConcurrency: 2, background: true })
-          .then((bgRes) => {
-            bgStatus.active = false;
-            bgStatus.done = bgRes.failedItems.length === 0 && !bgRes.stopForQuota;
-            bgStatus.cachedCount = state.cachedSet.size;
-            return bgStatus;
-          })
-          .catch(() => {
-            bgStatus.active = false;
-            return bgStatus;
-          });
-        onBackgroundReady?.({ status: bgStatus, promise: bgPromise });
-      }
       resolve(meta);
     }
 
-    async function runBatch(items, isRetry) {
-      if (state.running || finished) return;
+    async function runBatch(isRetry, { fromAutoResume = false } = {}) {
+      if (batchActive || finished) return;
+      batchActive = true;
+      try {
+        await executeBatch(isRetry, { fromAutoResume });
+      } catch (error) {
+        console.warn('预下载未完成', error);
+        state.running = false;
+        retryButton.textContent = '重试下载';
+        retryButton.hidden = false;
+        renderProgress('下载失败，请检查网络后重试。', '');
+      } finally {
+        batchActive = false;
+        if (resumeRequested) {
+          resumeRequested = false;
+          maybeAutoResume('afterBatch');
+        }
+      }
+    }
+
+    async function executeBatch(isRetry, { fromAutoResume }) {
       if (isRetry) {
         resetCacheWriteLimit();
-        const freshStatus = await inspectCacheStatus(manifest);
-        for (const u of freshStatus.cachedSet) {
-          state.cachedSet.add(u);
-          const m = manifest.find((x) => x.url === u);
-          if (m) state.itemLoaded.set(u, state.itemTotal.get(u) || m.bytes);
-        }
-        if (canUseChunks) {
-          const freshChunks = await listCachedChunkKeys();
-          state.cachedChunkKeys.clear();
-          for (const k of freshChunks) state.cachedChunkKeys.add(k);
-        }
-        if (!freshStatus.readAvailable) {
-          startButton.hidden = true;
-          if (continueButton) continueButton.hidden = false;
-          retryButton.textContent = '重新检测缓存';
-          retryButton.hidden = false;
-          renderProgress('当前环境不支持本地离线缓存。', '');
-          return;
-        }
-        const gateComplete = gateManifest.every((m) => state.cachedSet.has(m.url));
-        if (gateComplete) {
-          enterGame({ skipped: false, reusedCache: true, cacheName: ASSET_CACHE_NAME, count: gateManifest.length, fastStart: fastStartActive });
-          return;
-        }
+      }
+
+      // 每次开始/重试均重新核对磁盘真实持久缓存，绝不沿用可能过期的内存 cachedSet
+      const freshStatus = await refreshPersistentStateFromDisk();
+      if (!freshStatus.readAvailable) {
+        writeSessionIntent(false);
+        showUnsupportedCacheNotice();
+        return;
+      }
+      if (freshStatus.complete) {
+        enterGame({ skipped: false, reusedCache: true, cacheName: ASSET_CACHE_NAME, count: manifest.length });
+        return;
       }
 
       const batchStart = performance.now();
@@ -489,16 +509,54 @@ export async function runDownloadGate({
       startButton.hidden = true;
       retryButton.hidden = true;
       retryButton.textContent = '重试失败项';
-      if (continueButton) continueButton.hidden = true;
       if (noteLine) noteLine.hidden = true;
       progressWrap.hidden = false;
       renderProgress();
 
-      const { stopForQuota, failedItems, requested } = await executeItems(items, {
-        isRetry,
-        workerConcurrency: concurrency,
-        background: false,
-      });
+      let stopForQuota = false;
+      let failedItems = [];
+      let requested = 0;
+
+      // 最多执行 1 轮常规下载 + 1 轮最终持久化复核补漏（防止下载中途系统清理缓存导致漏项放行）
+      for (let pass = 0; pass < 2; pass++) {
+        const res = await executeItems(manifest, {
+          isRetry: isRetry || pass > 0,
+          workerConcurrency: concurrency,
+        });
+        stopForQuota = res.stopForQuota;
+        failedItems = res.failedItems;
+        requested += res.requested;
+        if (stopForQuota || isCacheWriteLimited() || failedItems.length > 0) break;
+
+        // 放行前强制重新核对持久缓存，确认 55 项全部真实落盘
+        const verified = await refreshPersistentStateFromDisk();
+        if (!verified.readAvailable) {
+          state.running = false;
+          writeSessionIntent(false);
+          showUnsupportedCacheNotice();
+          return;
+        }
+        if (verified.complete) {
+          state.running = false;
+          recordTiming('download', isRetry ? 'retry-batch' : 'initial-batch', performance.now() - batchStart, {
+            requested,
+            cached: verified.cachedCount,
+            failed: 0,
+            usedChunkedDownload: Boolean(chunkManifest),
+            fromAutoResume,
+          });
+          enterGame({
+            skipped: false,
+            reusedCache: false,
+            cacheName: ASSET_CACHE_NAME,
+            count: manifest.length,
+            usedChunkedDownload: Boolean(chunkManifest),
+          });
+          return;
+        }
+        console.warn(`持久缓存最终核对发现缺失项 (${verified.cachedCount}/${manifest.length})，自动补齐`);
+      }
+
       state.failed = failedItems;
       state.running = false;
       recordTiming('download', isRetry ? 'retry-batch' : 'initial-batch', performance.now() - batchStart, {
@@ -506,56 +564,88 @@ export async function runDownloadGate({
         cached: state.cachedSet.size,
         failed: state.failed.length,
         usedChunkedDownload: Boolean(chunkManifest),
-        fastStart: fastStartActive,
+        fromAutoResume,
       });
 
       if (stopForQuota || isCacheWriteLimited()) {
         if (noteLine) {
           noteLine.hidden = false;
-          noteLine.textContent = '已停止继续预下载，已缓存的资源仍可直接使用。';
+          noteLine.textContent = '已下载的资源已保留，无需重新下载。';
         }
-        if (continueButton) continueButton.hidden = false;
         retryButton.textContent = '重试下载';
         retryButton.hidden = false;
-        renderProgress('本地存储空间不足，已暂停预下载。', '可按场景加载继续玩，或清理空间后重试。');
+        renderProgress('本地存储空间不足，已暂停预下载。', '请清理存储空间或改用系统浏览器后重试。');
         return;
       }
 
       if (state.failed.length > 0) {
         console.warn('本次下载失败项:', state.failed.map((f) => f.item.path));
+        if (pendingAutoResume && state.autoResumeCount < MAX_AUTO_RESUMES && readSessionIntent()) {
+          pendingAutoResume = false;
+          maybeAutoResume('post-batch');
+          return;
+        }
         retryButton.textContent = '重试失败项';
         retryButton.hidden = false;
         renderProgress('下载失败，请检查网络后重试。', '');
         return;
       }
 
-      enterGame({
-        skipped: false,
-        reusedCache: false,
-        cacheName: ASSET_CACHE_NAME,
-        count: gateManifest.length,
-        usedChunkedDownload: Boolean(chunkManifest),
-        fastStart: fastStartActive,
-      });
+      // 经过补漏仍未全量落盘（例如浏览器持续驱逐缓存）时严格拒绝放行
+      retryButton.textContent = '重试下载';
+      retryButton.hidden = false;
+      if (noteLine) {
+        noteLine.hidden = false;
+        noteLine.textContent = '如反复提示空间或缓存异常，请改用系统浏览器打开。';
+      }
+      renderProgress('部分资源未完成缓存，请重试。', '');
     }
 
+    let pendingAutoResume = false;
+    function maybeAutoResume(source) {
+      if (finished || state.storageLimited) return;
+      if (!readSessionIntent()) return;
+      if (globalThis.document?.hidden && source === 'visibilitychange') return;
+      if (state.running) {
+        pendingAutoResume = true;
+        return;
+      }
+      if (state.autoResumeCount >= MAX_AUTO_RESUMES) return;
+      pendingAutoResume = false;
+      state.autoResumeCount++;
+      void runBatch(true, { fromAutoResume: true });
+    }
+
+    const onVisibility = () => { if (!globalThis.document?.hidden) maybeAutoResume('visibilitychange'); };
+    const onPageShow = () => maybeAutoResume('pageshow');
+    const onResume = () => maybeAutoResume('resume');
+    const onOnline = () => maybeAutoResume('online');
+
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
+    globalThis.document?.addEventListener?.('resume', onResume);
+    globalThis.window?.addEventListener?.('pageshow', onPageShow);
+    globalThis.window?.addEventListener?.('online', onOnline);
+    detachLifecycle = () => {
+      globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+      globalThis.document?.removeEventListener?.('resume', onResume);
+      globalThis.window?.removeEventListener?.('pageshow', onPageShow);
+      globalThis.window?.removeEventListener?.('online', onOnline);
+    };
+
     startButton.addEventListener('click', () => {
-      void runBatch(gateManifest, false);
+      writeSessionIntent(true);
+      state.autoResumeCount = 0;
+      void runBatch(false);
     });
     retryButton.addEventListener('click', () => {
-      const retryItems = state.storageLimited
-        ? gateManifest.filter((item) => !state.cachedSet.has(item.url))
-        : (state.failed.length ? state.failed.map((f) => f.item) : gateManifest);
-      void runBatch(retryItems, true);
+      writeSessionIntent(true);
+      state.autoResumeCount = 0;
+      void runBatch(true);
     });
-    continueButton?.addEventListener('click', () => {
-      enterGame({
-        skipped: false,
-        reusedCache: false,
-        onDemandFallback: true,
-        cachedCount: state.cachedSet.size,
-        cacheName: ASSET_CACHE_NAME,
-      });
-    });
+
+    // 同标签重载/从冻结恢复时：若会话记录了玩家已点过下载，则自动接着已有缓存/分片续传，无需再点
+    if (initialStatus.readAvailable && readSessionIntent() && globalThis.navigator?.onLine !== false) {
+      void runBatch(false, { fromAutoResume: true });
+    }
   });
 }
