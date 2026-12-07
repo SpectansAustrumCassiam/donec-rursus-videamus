@@ -302,14 +302,25 @@ export function createAnRuinThrone(scene, context, { ground, replaceThrone = fal
     return throne;
   }
 
-  const cupInteractions = replaceThrone ? [] : [0, 1, 2].map((index) => ({
-    get label() { return throne?.interactions[index]?.label ?? ''; },
-    get anchor() { return throne?.interactions[index]?.anchor ?? BOX_WORLD; },
-    get focus() { return throne?.interactions[index]?.focus ?? BOX_WORLD; },
-    blockers: [],
-    available: () => Boolean(throne?.interactions[index]?.available()),
-    activate() { throne?.interactions[index]?.activate(); },
-  }));
+  const cupInteractions = replaceThrone ? [] : [0, 1, 2].map((index) => {
+    const worldFocus = new T.Vector3();
+    return {
+      get label() { return throne?.interactions[index]?.label ?? ''; },
+      get anchor() { return throne?.interactions[index]?.anchor ?? BOX_WORLD; },
+      get focus() {
+        const focus = throne?.interactions[index]?.focus;
+        if (!focus) return BOX_WORLD;
+        // The shared throne returns flat-ground coordinates. Its parent in 岸
+        // is raised to the dune height, so aim at the visible cup, not below it.
+        worldFocus.copy(focus);
+        worldFocus.y += throneContainer.position.y;
+        return worldFocus;
+      },
+      blockers: [],
+      available: () => Boolean(throne?.interactions[index]?.available()),
+      activate() { throne?.interactions[index]?.activate(); },
+    };
+  });
 
   const THRONE_HIDDEN_OFFSET = -5.5;
   throneContainer.position.y = baseY + THRONE_HIDDEN_OFFSET;
