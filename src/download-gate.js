@@ -580,11 +580,6 @@ export async function runDownloadGate({
 
       if (state.failed.length > 0) {
         console.warn('本次下载失败项:', state.failed.map((f) => f.item.path));
-        if (pendingAutoResume && state.autoResumeCount < MAX_AUTO_RESUMES && readSessionIntent()) {
-          pendingAutoResume = false;
-          maybeAutoResume('post-batch');
-          return;
-        }
         retryButton.textContent = '重试失败项';
         retryButton.hidden = false;
         renderProgress('下载失败，请检查网络后重试。', '');
@@ -601,17 +596,16 @@ export async function runDownloadGate({
       renderProgress('部分资源未完成缓存，请重试。', '');
     }
 
-    let pendingAutoResume = false;
     function maybeAutoResume(source) {
-      if (finished || state.storageLimited) return;
-      if (!readSessionIntent()) return;
+      if (finished || state.storageLimited || isCacheWriteLimited()) return;
+      if (!readSessionIntent() || state.autoResumeCount >= MAX_AUTO_RESUMES) return;
       if (globalThis.document?.hidden && source === 'visibilitychange') return;
-      if (state.running) {
-        pendingAutoResume = true;
+      // The lock also covers async cache verification, before state.running is set.
+      // Coalesce lifecycle wakes and spend retry budget only once a new batch can start.
+      if (batchActive) {
+        resumeRequested = true;
         return;
       }
-      if (state.autoResumeCount >= MAX_AUTO_RESUMES) return;
-      pendingAutoResume = false;
       state.autoResumeCount++;
       void runBatch(true, { fromAutoResume: true });
     }

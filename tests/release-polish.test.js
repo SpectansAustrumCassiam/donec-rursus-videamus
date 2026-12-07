@@ -1303,7 +1303,11 @@ test('same-tab sessionStorage reload auto-resumes partial chunks without re-clic
   }
 });
 
-test('visibilitychange and online events auto-resume missing items without re-clicking and detach on entry', async () => {
+for (const overlappingWake of [false, true]) test(
+  overlappingWake
+    ? 'foreground and online wakes during a failing asset batch coalesce after it releases the lock'
+    : 'visibilitychange and online events auto-resume missing items without re-clicking and detach on entry',
+  async () => {
   const prevFetch = globalThis.fetch;
   const prevCaches = globalThis.caches;
   const prevDoc = globalThis.document;
@@ -1371,11 +1375,19 @@ test('visibilitychange and online events auto-resume missing items without re-cl
     resetCacheWriteLimit();
 
     let failSecond = true;
+    let signalFailureStarted;
+    let releaseFailure;
+    const failureStarted = new Promise(resolve => { signalFailureStarted = resolve; });
+    const failureHeld = new Promise(resolve => { releaseFailure = resolve; });
     const fetched = [];
     globalThis.fetch = async (url) => {
       const s = String(url).split('?')[0];
       fetched.push(s);
-      if (s.endsWith('/b.glb') && failSecond) return new Response(null, { status: 400 });
+      if (s.endsWith('/b.glb') && failSecond) {
+        signalFailureStarted();
+        if (overlappingWake) await failureHeld;
+        return new Response(null, { status: 400 });
+      }
       const bytes = new Uint8Array(s.endsWith('/a.glb') ? 8 : 4);
       return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
     };
@@ -1390,14 +1402,35 @@ test('visibilitychange and online events auto-resume missing items without re-cl
     });
     await new Promise(r => setTimeout(r, 10));
     els.get('download-start').click();
-    await new Promise(r => setTimeout(r, 40));
-    assert.equal(entered, false);
-    assert.equal(els.get('download-retry').hidden, false);
+    if (overlappingWake) {
+      await failureStarted;
+      assert.equal(entered, false);
+      winListeners.get('online')?.();
+      docListeners.get('resume')?.();
+      docListeners.get('visibilitychange')?.();
+      assert.equal(fetched.filter(u => u.endsWith('/b.glb')).length, 1, 'no extra batch while the first is active');
+      failSecond = false;
+      releaseFailure();
+    } else {
+      await new Promise(r => setTimeout(r, 40));
+      assert.equal(entered, false);
+      assert.equal(els.get('download-retry').hidden, false);
+      failSecond = false;
+      docListeners.get('visibilitychange')?.();
+    }
 
-    // 模拟切回前台 (visibilitychange) 自动续下缺失的 b.glb，无需再点按钮
-    failSecond = false;
-    docListeners.get('visibilitychange')?.();
-    await p;
+    let deadline;
+    try {
+      await Promise.race([
+        p,
+        new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('automatic retry did not start')), 1000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+    }
+    assert.equal(fetched.filter(u => u.endsWith('/b.glb')).length, 2, 'one retry for the missing file');
 
     assert.equal(entered, true);
     assert.equal(fetched.filter(u => u.endsWith('/a.glb')).length, 1, 'auto-resume must not re-download cached a.glb');
