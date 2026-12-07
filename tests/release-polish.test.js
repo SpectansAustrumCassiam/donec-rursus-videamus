@@ -196,7 +196,10 @@ test('download gate shows exact "加载中…" with separate progress bar percen
       'http://localhost/models/small.glb',
     ], 'must schedule downloads largest-first (LPT)');
     assert.deepEqual([...runningStatuses], ['加载中…'], 'running status must be exact "加载中…" without percentage');
-    assert.ok(seenPercents.has('100%'), 'separate progress percent element must update independently');
+    assert.ok([...seenPercents].some((value) => parseInt(value, 10) > 0 && parseInt(value, 10) < 99),
+      'the separate progress element must update while downloads run');
+    assert.ok(seenPercents.has('99%') && !seenPercents.has('100%'),
+      'network transfer alone must not report 100% before the asset is cached');
   } finally {
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
