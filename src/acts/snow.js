@@ -65,6 +65,7 @@ export function createSnow(context) {
     anchor: props.contact,
     focus: props.contact,
     blockers: [stoat],
+    wideTouchFocus: context.handheld,
     available: () => buttonReady && eggsReleased < EGG_COUNT &&
       player.position.distanceToSquared(props.contact) <= 1 && press.canReach(props.contact),
     activate() {

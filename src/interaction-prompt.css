@@ -50,8 +50,15 @@
   0%, 100% { opacity: 1; }
   50% { opacity: .85; }
 }
-@media (pointer: coarse), (max-width: 600px) {
-  #interaction-prompt.is-visible button { pointer-events: auto; }
+html[data-game-mobile] #interaction-prompt.is-visible button {
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+@media (any-pointer: coarse), (max-width: 600px) {
+  #interaction-prompt.is-visible button {
+    pointer-events: auto;
+    touch-action: manipulation;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   #interaction-prompt.is-visible { transition: none; }

@@ -8,6 +8,7 @@ import {
   writeCachedStream,
 } from './asset-cache.js';
 import { getModelTimeouts, withTimeout } from './art/source-gltf.js';
+import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import { recordTiming } from './perf-timing.js';
 
 const CHUNK_RETRY_BACKOFF_MS = [300, 800, 1800, 3500];
@@ -25,13 +26,17 @@ export async function sha256Hex(bytes) {
   return hex;
 }
 
-async function gunzipBytes(compressedUint8) {
-  if (typeof globalThis.DecompressionStream !== 'function') {
-    throw new Error('DecompressionStream unavailable');
+async function gunzipBytes(compressedUint8, rawSize) {
+  if (typeof globalThis.DecompressionStream === 'function') {
+    try {
+      const stream = new Response(compressedUint8).body.pipeThrough(new DecompressionStream('gzip'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      // Some embedded WebViews expose the API without usable gzip streaming.
+    }
   }
-  const stream = new Response(compressedUint8).body.pipeThrough(new DecompressionStream('gzip'));
-  const ab = await new Response(stream).arrayBuffer();
-  return new Uint8Array(ab);
+  // Fixed-size manifest output; the same length and SHA-256 checks follow.
+  return gunzipSync(compressedUint8, { out: new Uint8Array(rawSize) });
 }
 
 // Download a single content-addressed chunk.
@@ -127,7 +132,7 @@ export async function downloadAndVerifyChunk(chunk, chunkUrl, {
         for (const c of chunks) { wireBytes.set(c, pos); pos += c.byteLength; }
       }
 
-      const rawBytes = chunk.gz ? await gunzipBytes(wireBytes) : wireBytes;
+      const rawBytes = chunk.gz ? await gunzipBytes(wireBytes, chunk.rawBytes) : wireBytes;
       if (rawBytes.byteLength !== chunk.rawBytes) {
         throw Object.assign(
           new Error(`分块 ${chunk.key}: 解压长度不匹配 (${rawBytes.byteLength}/${chunk.rawBytes})`),

@@ -56,7 +56,7 @@ const manager = new ActManager({
   beach: createBeach,
   beach_jiangan: (ctx) => createBeach({ ...ctx, fromKongshui: true }),
   garden: (ctx) => createGarden({ ...ctx, handheld }),
-  snow: createSnow,
+  snow: (ctx) => createSnow({ ...ctx, handheld }),
   kongshui: (ctx) => createKongshui({ ...ctx, handheld }),
   an: createAn,
   an_egg: (ctx) => createAn({ ...ctx, forceEgg: true }),

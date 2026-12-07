@@ -29,3 +29,5 @@ npm run dev -- --port 5180
 ## 版权与素材
 
 项目作者及版权人是 **SpectansAustrumCassiam**。本项目有权授权的原创代码使用 [MIT 许可证](LICENSE)。第三方代码、模型、字体和贴图各自适用原许可，详见[第三方来源与致谢](THIRD-PARTY-LICENSES/CREDITS.md)。书信及其他非代码内容不随代码授予 MIT 许可。
+
+游戏的旧版浏览器分块解压兼容使用 [fflate 0.8.2](https://github.com/101arrowz/fflate)，随 Three.js 提供，见 [MIT 许可](THIRD-PARTY-LICENSES/fflate.txt)。

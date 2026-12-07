@@ -32,9 +32,10 @@ export class InteractionTargeting {
     return nearest;
   }
 
-  inView(camera, { focus, blockers }) {
+  inView(camera, { focus, blockers, wideTouchFocus: touch }) {
     const projected = this.screen.copy(focus).project(camera);
-    const centered = Math.abs(projected.x) <= focusWidth && Math.abs(projected.y) <= focusHeight;
+    const centered = Math.abs(projected.x) <= (touch ? .70 : focusWidth)
+      && Math.abs(projected.y) <= (touch ? .79 : focusHeight);
     if (!centered || projected.z < -1 || projected.z > 1) return false;
     if (!blockers?.length) return true;
 

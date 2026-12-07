@@ -834,6 +834,23 @@ test('content-addressed chunks persist across interruption & reopen, reject SHA-
       [`assets/chunks/${h3.slice(0, 16)}.bin`, c3Raw],
     ]);
 
+    const nativeGunzip = globalThis.DecompressionStream;
+    let gzipRequests = 0;
+    globalThis.fetch = async () => {
+      gzipRequests++;
+      return new Response(c1Gz);
+    };
+    try {
+      for (const unavailable of [undefined, class { constructor() { throw new TypeError('gzip unsupported'); } }]) {
+        globalThis.DecompressionStream = unavailable;
+        const chunk = chunkManifest.files['models/big.glb'].chunks[0];
+        await downloadAndVerifyChunk(chunk, 'http://localhost/' + chunk.path, { refresh: true });
+      }
+      assert.equal(gzipRequests, 2, 'each old WebView gzip chunk downloads once and still passes SHA-256');
+    } finally {
+      globalThis.DecompressionStream = nativeGunzip;
+    }
+
     let tamperCalls = 0;
     globalThis.fetch = async () => {
       tamperCalls++;

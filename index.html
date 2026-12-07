@@ -9,6 +9,27 @@
     <meta name="theme-color" content="#231e20">
     <link rel="icon" href="data:,">
     <title>Donec Rursus Videamus</title>
+    <style>
+      #startup-failure:not([hidden]) { position: fixed; inset: 0; z-index: 100;
+        display: grid; place-content: center; padding: 1.5rem; background: #231e20;
+        color: #fff; font: 16px/1.6 system-ui, sans-serif; text-align: center; }
+      #startup-failure a { color: inherit; }
+    </style>
+    <script>
+      (function () {
+        function showStartupFailure(event) {
+          if (window.__csya) return;
+          if (event.type === 'error' && event.target !== window &&
+              !(event.target.tagName === 'SCRIPT' && event.target.type === 'module')) return;
+          var notice = document.getElementById('startup-failure');
+          if (notice) notice.hidden = false;
+          else document.addEventListener('DOMContentLoaded', function () {
+            document.getElementById('startup-failure').hidden = false;
+          }, { once: true });
+        }
+        window.addEventListener('error', showStartupFailure, true);
+      }());
+    </script>
   </head>
   <body>
     <main id="world"></main>
@@ -58,6 +79,10 @@
     <div id="stick" aria-label="移动摇杆" hidden><span></span></div>
     <p id="hint" hidden></p>
     <section id="menu" hidden><button id="start"></button></section>
+    <section id="startup-failure" hidden role="alert">
+      <p>游戏未能启动。请先尝试刷新；如果是在应用内打开，请改用 Chrome 或系统浏览器。</p>
+      <a href="./">重新打开游戏</a>
+    </section>
     <noscript>请启用 JavaScript 进入岛屿。</noscript>
     <script type="module" src="/src/main.js"></script>
   </body>
