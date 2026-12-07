@@ -859,6 +859,44 @@ test('content-addressed chunks persist across interruption & reopen, reject SHA-
       globalThis.DecompressionStream = nativeGunzip;
     }
 
+    const rangeChunk = chunkManifest.files['models/big.glb'].chunks[0];
+    const rangeUrl = 'http://localhost/' + rangeChunk.path;
+    const stable = { 'accept-ranges': 'bytes', etag: '"test-chunk"' };
+    const first = Math.floor(c1Gz.byteLength / 2);
+    let rangeCalls = [];
+    globalThis.fetch = async (url, options) => {
+      rangeCalls.push({ url, headers: options?.headers });
+      if (rangeCalls.length === 1) return new Response(c1Gz.slice(0, first), { headers: stable });
+      return new Response(c1Gz.slice(first), { status: 206, headers: {
+        ...stable, 'content-range': `bytes ${first}-${c1Gz.length - 1}/${c1Gz.length}`,
+      } });
+    };
+    await downloadAndVerifyChunk(rangeChunk, rangeUrl, { refresh: true });
+    assert.equal(rangeCalls.length, 2);
+    assert.deepEqual(rangeCalls[1], { url: rangeUrl, headers: { Range: `bytes=${first}-`, 'If-Range': '"test-chunk"' } });
+
+    rangeCalls = [];
+    globalThis.fetch = async (url, options) => {
+      rangeCalls.push(options?.headers);
+      if (rangeCalls.length === 1) return new Response(c1Gz.slice(0, first), { headers: stable });
+      if (rangeCalls.length === 2) return new Response(c1Gz.slice(first - 1), { status: 206, headers: {
+        ...stable, 'content-range': `bytes ${first - 1}-${c1Gz.length - 1}/${c1Gz.length}`,
+      } });
+      return new Response(c1Gz, { headers: stable });
+    };
+    await downloadAndVerifyChunk(rangeChunk, rangeUrl, { refresh: true });
+    assert.equal(rangeCalls.length, 3);
+    assert.equal(rangeCalls[2], undefined, 'Wrong Content-Range must restart the chunk once, not corrupt the stored copy.');
+
+    rangeCalls = [];
+    globalThis.fetch = async (url, options) => {
+      rangeCalls.push(options?.headers);
+      return new Response(rangeCalls.length === 1 ? c1Gz.slice(0, first) : c1Gz, { headers: stable });
+    };
+    await downloadAndVerifyChunk(rangeChunk, rangeUrl, { refresh: true });
+    assert.equal(rangeCalls.length, 2, 'A proxy ignoring Range can reuse the same 200 response instead of downloading it twice.');
+    assert.ok(rangeCalls[1]?.Range);
+
     let tamperCalls = 0;
     globalThis.fetch = async () => {
       tamperCalls++;

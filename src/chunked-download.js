@@ -62,45 +62,80 @@ export async function downloadAndVerifyChunk(chunk, chunkUrl, {
     }
   }
 
+  let received = 0;
+  let chunks = [];
+  let validator = '';
+  const startedAt = performance.now();
+
+  function resetPartial() {
+    received = 0;
+    chunks = [];
+    validator = '';
+    onProgress?.(0, chunk.wireBytes);
+  }
+
   for (let attempt = 0; ; attempt++) {
     const controller = new AbortController();
     const { responseMs, stallMs } = getModelTimeouts();
     try {
+      const resume = received > 0 && received < chunk.wireBytes && Boolean(validator);
+      if (!resume && received) resetPartial();
       const fresh = refresh || attempt > 0;
-      const reqUrl = fresh ? chunkUrl + (chunkUrl.includes('?') ? '&' : '?') + 'retry=' + Date.now() : chunkUrl;
+      const reqUrl = fresh && !resume ? chunkUrl + (chunkUrl.includes('?') ? '&' : '?') + 'retry=' + Date.now() : chunkUrl;
+      const headers = resume ? { Range: `bytes=${received}-`, 'If-Range': validator } : undefined;
       const response = await withTimeout(
-        fetch(reqUrl, { cache: fresh ? 'reload' : 'default', signal: controller.signal }),
+        fetch(reqUrl, { headers, cache: resume ? 'no-store' : fresh ? 'reload' : 'default', signal: controller.signal }),
         `分块 ${chunk.key}`,
         responseMs,
       );
+      if (resume && (response.status === 412 || response.status === 416)) {
+        resetPartial();
+        throw new Error(`分块 ${chunk.key}: 断点已失效`);
+      }
       if (!response.ok) {
         const err = new Error(`分块 ${chunk.key}: HTTP ${response.status}`);
         err.status = response.status;
         throw err;
       }
+
+      const encoding = response.headers.get('content-encoding')?.toLowerCase() || 'identity';
+      const etag = response.headers.get('etag');
+      const strongEtag = etag?.startsWith('"') && etag.endsWith('"') ? etag : '';
       if (response.status === 206) {
-        throw Object.assign(new Error(`分块 ${chunk.key}: 非预期 HTTP 206`), { reason: 'unexpected_206' });
+        const expected = `bytes ${received}-${chunk.wireBytes - 1}/${chunk.wireBytes}`;
+        if (!resume || response.headers.get('content-range') !== expected || encoding !== 'identity' ||
+            (etag && strongEtag !== validator)) {
+          resetPartial();
+          throw Object.assign(new Error(`分块 ${chunk.key}: 非预期 HTTP 206`), { reason: 'unexpected_206' });
+        }
+      } else {
+        // A proxy can ignore Range or the entity can change. Consume its
+        // whole response from zero, never append it to the saved prefix.
+        if (resume) resetPartial();
+        validator = encoding === 'identity' && response.headers.get('accept-ranges')?.toLowerCase() === 'bytes'
+          ? strongEtag : '';
       }
 
-      const startedAt = performance.now();
-      let received = 0;
-      const chunks = [];
+      function append(value) {
+        if (!value?.byteLength) return;
+        if (received + value.byteLength > chunk.wireBytes) {
+          resetPartial();
+          throw Object.assign(new Error(`分块 ${chunk.key}: 传输超过预期长度`), { reason: 'incomplete' });
+        }
+        chunks.push(value);
+        received += value.byteLength;
+        onProgress?.(received, chunk.wireBytes);
+      }
 
       if (!response.body?.getReader) {
-        const ab = await withTimeout(response.arrayBuffer(), `分块 ${chunk.key}`, stallMs);
-        received = ab.byteLength;
-        chunks.push(new Uint8Array(ab));
-        onProgress?.(Math.min(received, chunk.wireBytes), chunk.wireBytes);
+        append(new Uint8Array(await withTimeout(response.arrayBuffer(), `分块 ${chunk.key}`, stallMs)));
       } else {
         const reader = response.body.getReader();
         try {
           while (true) {
             const { done, value } = await withTimeout(reader.read(), `分块 ${chunk.key}`, stallMs);
             if (done) break;
-            if (!value?.byteLength) continue;
-            chunks.push(value);
-            received += value.byteLength;
-            onProgress?.(Math.min(received, chunk.wireBytes), chunk.wireBytes);
+            append(value);
           }
         } catch (err) {
           controller.abort();
@@ -111,17 +146,16 @@ export async function downloadAndVerifyChunk(chunk, chunkUrl, {
         }
       }
 
-      const elapsedMs = Math.max(1, performance.now() - startedAt);
-      const bytesPerSec = Math.round(received / (elapsedMs / 1000));
-      onThroughput?.(bytesPerSec, elapsedMs);
-      recordTiming('chunkTransfer', chunk.key, elapsedMs, { wireBytes: received, bytesPerSec });
-
       if (received !== chunk.wireBytes) {
         throw Object.assign(
           new Error(`分块 ${chunk.key}: 传输字节数不匹配 (${received}/${chunk.wireBytes})`),
           { reason: 'incomplete' },
         );
       }
+      const elapsedMs = Math.max(1, performance.now() - startedAt);
+      const bytesPerSec = Math.round(received / (elapsedMs / 1000));
+      onThroughput?.(bytesPerSec, elapsedMs);
+      recordTiming('chunkTransfer', chunk.key, elapsedMs, { wireBytes: received, bytesPerSec });
 
       let wireBytes;
       if (chunks.length === 1) {
