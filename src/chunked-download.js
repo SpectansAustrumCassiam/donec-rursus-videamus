@@ -239,7 +239,7 @@ export async function reassembleChunkedAsset(entry, targetUrl, { keepChunkKeys =
 }
 
 export async function fetchChunkManifest(base = './') {
-  if (typeof globalThis.DecompressionStream !== 'function' || !globalThis.crypto?.subtle) {
+  if (!globalThis.crypto?.subtle) {
     return null;
   }
   const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';

@@ -9,7 +9,7 @@ import { getPerfReport, resetPerfReport } from '../src/perf-timing.js';
 import { runDownloadGate } from '../src/download-gate.js';
 import { CHUNK_CACHE_NAME, clearGameAssetCache, isCacheWriteLimited, listCachedChunkKeys, readCachedAsset, resetCacheWriteLimit, writeCachedAsset } from '../src/asset-cache.js';
 import { ensureLetterFont } from '../src/art/letter-font.js';
-import { downloadAndVerifyChunk, sha256Hex } from '../src/chunked-download.js';
+import { downloadAndVerifyChunk, fetchChunkManifest, sha256Hex } from '../src/chunked-download.js';
 import { gzipSync } from 'node:zlib';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -843,6 +843,14 @@ test('content-addressed chunks persist across interruption & reopen, reject SHA-
     try {
       for (const unavailable of [undefined, class { constructor() { throw new TypeError('gzip unsupported'); } }]) {
         globalThis.DecompressionStream = unavailable;
+        const gzFetch = globalThis.fetch;
+        try {
+          globalThis.fetch = async () => Response.json(chunkManifest);
+          assert.deepEqual(await fetchChunkManifest(), chunkManifest, 'old WebViews must still use the resumable chunk path');
+        } finally {
+          globalThis.fetch = gzFetch;
+        }
+
         const chunk = chunkManifest.files['models/big.glb'].chunks[0];
         await downloadAndVerifyChunk(chunk, 'http://localhost/' + chunk.path, { refresh: true });
       }
