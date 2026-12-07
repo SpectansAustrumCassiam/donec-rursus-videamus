@@ -1,6 +1,7 @@
 import {
   ASSET_CACHE_NAME,
   canonicalAssetUrl,
+  deleteCachedChunks,
   getGameAssetManifest,
   inspectCacheStatus,
   isCacheWriteLimited,
@@ -18,6 +19,7 @@ import { recordTiming } from './perf-timing.js';
 const DOWNLOAD_CONCURRENCY = 6;
 const SESSION_INTENT_KEY = 'drv-preload-intent-v1';
 const MAX_AUTO_RESUMES = 4;
+const UNAVAILABLE_CHUNK_STATUSES = new Set([403, 404, 410]);
 
 function readSessionIntent() {
   try {
@@ -114,7 +116,11 @@ export async function runDownloadGate({
     }
   }
 
+  // Some clients cannot retrieve a particular chunk URL even though the original
+  // asset is reachable. Remember only that file's fallback for this gate session.
+  const wholeFileFallbacks = new Set();
   function getChunkEntry(item) {
+    if (wholeFileFallbacks.has(item.url)) return null;
     return chunkManifest?.files?.[item.path] ?? null;
   }
 
@@ -431,19 +437,25 @@ export async function runDownloadGate({
             state.chunkLoaded.set(chunk.key, 0);
             if (!tracker.failed) {
               tracker.failed = true;
-              failedItems.push({ item: tracker.item, error });
+              if (UNAVAILABLE_CHUNK_STATUSES.has(error?.status)) {
+                wholeFileFallbacks.add(tracker.item.url);
+                state.itemTotal.set(tracker.item.url, tracker.item.bytes);
+                tasks.push({ kind: 'file', item: tracker.item, forceFresh: true });
+              } else {
+                failedItems.push({ item: tracker.item, error });
+              }
             }
             renderProgress();
           }
           continue;
         }
 
-        const { item } = task;
+        const { item, forceFresh = false } = task;
         state.itemLoaded.set(item.url, 0);
         renderProgress();
         try {
           await fetcher(item.url, item.label, {
-            refresh: isRetry,
+            refresh: isRetry || forceFresh,
             asBlob: false,
             storeInCache: true,
             discardBody: true,
@@ -478,6 +490,20 @@ export async function runDownloadGate({
 
     const workerCount = Math.max(1, Math.min(workerConcurrency, tasks.length));
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    // Free redundant pieces only after the complete original is cached and
+    // all chunk workers have settled; keep any pieces another file still needs.
+    const usedElsewhere = buildRemainingChunkRefs(manifest);
+    const disposable = new Set();
+    for (const item of orderedItems) {
+      if (!wholeFileFallbacks.has(item.url) || !state.cachedSet.has(item.url)) continue;
+      for (const { key } of chunkManifest?.files?.[item.path]?.chunks ?? []) {
+        if (!usedElsewhere.has(key) && state.cachedChunkKeys.has(key)) disposable.add(key);
+      }
+    }
+    if (disposable.size > 0) {
+      await deleteCachedChunks([...disposable]);
+      for (const key of disposable) state.cachedChunkKeys.delete(key);
+    }
     return { stopForQuota, failedItems, requested: orderedItems.length };
   }
 

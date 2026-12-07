@@ -982,10 +982,11 @@ test('downloadAndVerifyChunk never cancels a steady slow stream and completes in
   }
 });
 
-for (const mode of ['shared', 'two-missing', 'repeat-missing']) test({
+for (const mode of ['shared', 'two-missing', 'repeat-missing', 'chunk-404']) test({
   shared: 'shared content-addressed chunks stay persisted until all referencing files finish and corrupt cached chunks re-fetch',
   'two-missing': 'opening gate repairs two distinct missing chunks during reassembly and does not round up to 100%',
   'repeat-missing': 'opening gate attempts a repair only once for the same repeatedly missing chunk',
+  'chunk-404': 'opening gate uses the original only for the file whose chunk URL returns 404',
 }[mode], async () => {
   const prevFetch = globalThis.fetch;
   const prevCaches = globalThis.caches;
@@ -1072,7 +1073,7 @@ for (const mode of ['shared', 'two-missing', 'repeat-missing']) test({
     const keyUrl = chunk => `http://localhost/__drv_chunk__/${chunk.key}`;
     if (mode === 'shared') {
       await chunkStore.put(keyUrl(cShared), new Response(new Uint8Array([99, 99, 99, 99])));
-    } else {
+    } else if (mode !== 'chunk-404') {
       for (const [chunk, bytes] of [[cShared, shared], [cUniqA, uniqA], [cUniqB, uniqB]]) {
         await chunkStore.put(keyUrl(chunk), new Response(bytes));
       }
@@ -1084,6 +1085,10 @@ for (const mode of ['shared', 'two-missing', 'repeat-missing']) test({
     globalThis.fetch = async (url) => {
       const rel = String(url).replace('http://localhost/', '').split('?')[0];
       fetchCounts.set(rel, (fetchCounts.get(rel) || 0) + 1);
+      if (mode === 'chunk-404') {
+        if (rel === cUniqA.path) return new Response(null, { status: 404 });
+        if (rel === 'models/a.glb') return new Response(fullA);
+      }
       return new Response(wire.get(rel), { status: 200 });
     };
 
@@ -1129,6 +1134,11 @@ for (const mode of ['shared', 'two-missing', 'repeat-missing']) test({
     assert.equal(entered, true);
     assert.equal(await sha256Hex(await readCachedAsset('http://localhost/models/a.glb')), hFullA);
     assert.equal(await sha256Hex(await readCachedAsset('http://localhost/models/b.glb')), hFullB);
+    if (mode === 'chunk-404') {
+      assert.equal(fetchCounts.get(cUniqA.path), 1);
+      assert.equal(fetchCounts.get('models/a.glb'), 1);
+      assert.equal(fetchCounts.get('models/b.glb'), undefined);
+    }
     // Shared chunk must have been fetched once (after clearing corrupt pre-seed) and reused by B before deletion
     assert.equal(fetchCounts.get(cShared.path), 1, 'shared chunk must stay alive until B finishes without re-fetching');
     assert.equal((await listCachedChunkKeys()).size, 0, 'all chunks freed after both A and B finish');
