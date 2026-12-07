@@ -24,13 +24,3 @@ export function createBranchPortal(scene, { player, goTo }, { x, y, z, yaw }) {
     dispose() { portal?.dispose(); },
   };
 }
-
-export function returnToKongshui(x, y, z, goTo) {
-  return {
-    label: '返回空水',
-    anchor: new Vector3(x, y, z),
-    focus: new Vector3(x, y + .68, z),
-    available: () => true,
-    activate: () => goTo('kongshui'),
-  };
-}

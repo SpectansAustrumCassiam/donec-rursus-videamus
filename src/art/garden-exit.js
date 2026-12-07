@@ -6,7 +6,7 @@ import { steerFox } from './fox-steering.js';
 import { GardenBatch, grainMaterial, ink, mixInk, randomSource } from './garden-geometry.js';
 import { createKongshuiMist } from './kongshui-mist.js';
 import { createKongshuiThrone } from './kongshui-throne.js';
-import { createBranchPortal, returnToKongshui } from './cup-branch-end.js';
+import { createBranchPortal } from './cup-branch-end.js';
 import { createAsyncLoad, fetchGltf, prepareModels } from './source-gltf.js';
 import { recordTiming } from '../perf-timing.js';
 
@@ -323,8 +323,6 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
   const portal = cupJourney.isFinalAt('purple', 'garden')
     ? createBranchPortal(scene, context, { x:THRONE.x, y:travel.ground(THRONE.x, THRONE.z), z:THRONE.z })
     : null;
-  const returnTarget = cupJourney.canReturnAt('purple', 'garden')
-    ? returnToKongshui(PATH_X, 0, THRONE.z - 2.8, goTo) : null;
   const throne = portal ? null : createKongshuiThrone(scene, {
     center: THRONE, player, eatenCups: new Set(cupJourney.eatenCups), isBusy: () => Boolean(boxPhase || meal),
     onStartEat(entry) {
@@ -483,8 +481,7 @@ export function createGardenExit(scene, context, { cameraObstacles, createWater,
       retry: () => throne.retryGpu(),
     } : null,
     ground,
-    interactions:[openBox, ...(throne?.interactions ?? []), ...(returnTarget ? [returnTarget] : []),
-      ...(portal ? [portal.interaction] : [])],
+    interactions:[openBox, ...(throne?.interactions ?? []), ...(portal ? [portal.interaction] : [])],
     get busy() { return Boolean(boxPhase || meal); },
     constrain(position,previous) {
       travel.constrain(position,previous,player.actor?.rotation.y);

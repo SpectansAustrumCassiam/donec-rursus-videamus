@@ -12,9 +12,8 @@ import { createFoxModel, FOX_WALK_SPEED } from '../art/fox-model.js';
 import { createAnSeaSky, anShoreX } from '../art/an-sea-sky.js';
 import { createAnTerrain, HOUSE_CENTER, POTATO_TREE_POS } from '../art/an-terrain.js';
 import { createAnEasterEgg } from '../art/an-easter-egg.js';
-import { createAnRuinThrone, RUIN_CENTER } from '../art/an-ruin-throne.js';
+import { createAnRuinThrone } from '../art/an-ruin-throne.js';
 import { createWatcher } from '../art/beach-watcher.js';
-import { returnToKongshui } from '../art/cup-branch-end.js';
 
 const CHENGYE_Z = -23.5;
 const CHENGYE_POS = { x: anShoreX(CHENGYE_Z) - 3.15, z: CHENGYE_Z };
@@ -44,11 +43,6 @@ export function createAn(context) {
     ? null
     : createAnRuinThrone(scene, context, { ground, replaceThrone: false });
   const combinedGround = (x, z) => (ruinThrone ? ruinThrone.groundHeight(x, z) : ground(x, z));
-  const { x: ruinX, z: ruinZ } = RUIN_CENTER;
-  const returnTarget = !useSteelEggFinale && cupJourney.canReturnAt('red', 'an')
-    ? returnToKongshui(ruinX + 1.9, ground(ruinX + 1.9, ruinZ + 1.7), ruinZ + 1.7, goTo) : null;
-  if (returnTarget) returnTarget.available = () => ruinThrone?.getPhase() === 'throne_ready';
-
   const easterEgg = useSteelEggFinale
     ? createAnEasterEgg(scene, { ground: combinedGround, player, goTo, enabled: true })
     : null;
@@ -179,8 +173,7 @@ export function createAn(context) {
   return {
     scene,
     look,
-    interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...(ruinThrone?.interactions ?? []),
-      ...(returnTarget ? [returnTarget] : [])],
+    interactions: [...(easterEgg?.interactions ?? []), chengYeInteraction, ...(ruinThrone?.interactions ?? [])],
     prepareRender,
     enter() {
       clock.value = 0;
