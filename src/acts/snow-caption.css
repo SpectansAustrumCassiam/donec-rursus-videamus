@@ -29,3 +29,13 @@
   #winter-stoat-caption,
   #winter-steel-egg-caption { bottom: calc(max(24px, env(safe-area-inset-bottom)) + 104px); }
 }
+
+/* Phone landscape: leave desktop and tablet typography unchanged. */
+@media (orientation: landscape) and (pointer: coarse) and (max-height: 520px) {
+  html[data-game-mobile] :is(#winter-stoat-caption, #winter-steel-egg-caption) {
+    font-size: clamp(.9375rem, 4dvh, 1rem);
+    padding-inline-start: max(.5rem, env(safe-area-inset-left));
+    padding-inline-end: max(.5rem, env(safe-area-inset-right));
+    white-space: normal;
+  }
+}
