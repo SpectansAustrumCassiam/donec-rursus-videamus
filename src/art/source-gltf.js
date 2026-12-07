@@ -738,7 +738,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
     for (const task of extraGpuTasks) task?.retry?.();
   }
 
-  return function prepareRender() {
+  function prepareRender() {
     if (done) return true;
     if (gateStart === null) gateStart = performance.now();
     const modelsReady = prepareModels(hud, models);
@@ -818,7 +818,7 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
         recordTiming('shaderCompile', scene?.name || 'scene', performance.now() - tCompile);
       }
       compiled = true;
-      // 保持黑幕多渲染 1 帧，确保 GPU 已完成首帧绘制再淡入
+        // 交给 ActManager 在全黑幕下绘制首帧，再淡入。
       return false;
     }
     const now = performance.now();
@@ -828,5 +828,13 @@ export function createRenderGate({ hud, scene, renderer, camera, models, extraRe
     done = true;
     hud?.setSceneLoading(null);
     return true;
+  }
+
+  prepareRender.invalidateGpu = () => {
+    done = false;
+    wasContextLost = false;
+    gateStart = null;
+    retryGpu();
   };
+  return prepareRender;
 }

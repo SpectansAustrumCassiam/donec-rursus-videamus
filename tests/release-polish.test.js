@@ -211,7 +211,8 @@ test('download gate shows exact "加载中…" with separate progress bar percen
     const calls = [...code.matchAll(/setSceneLoading\(\s*(['"`])([^'"`]+)\1/g)].map(m => m[2]);
     for (const text of calls) {
       assert.ok(
-        text === '加载中…' || text === '加载失败，请重试。',
+        text === '加载中…' || text === '加载失败，请重试。' ||
+          (rel === 'src/main.js' && text === '画面未能恢复。可重试并从已保存的进度继续。'),
         `${rel} has non-unified setSceneLoading text: "${text}"`,
       );
     }
@@ -261,6 +262,9 @@ test('ActManager completes transition cleanly under slow frames while enforcing 
   assert.equal(manager.opacity, 1);
 
   gateReady = true;
+  manager.update(0.06, true, 4.0);
+  assert.equal(manager.canRenderScene, true);
+  assert.equal(manager.opacity, 1, 'first complete draw stays behind the curtain');
   manager.update(0.06, true, 4.0);
   assert.equal(manager.phase, 'idle');
   assert.equal(manager.opacity, 0);

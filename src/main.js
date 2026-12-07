@@ -19,7 +19,7 @@ import './style.css';
 import { boundMobileShadows, createLandscape } from './landscape.js';
 import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
 import { runDownloadGate } from './download-gate.js';
-import { collectSceneTextures, requireCachedSceneAssets } from './art/source-gltf.js';
+import { requireCachedSceneAssets } from './art/source-gltf.js';
 import { getPerfReport, recordTiming } from './perf-timing.js';
 
 const world = document.querySelector('#world');
@@ -116,6 +116,8 @@ window.addEventListener('blur', () => { eHeld = false; });
 let contextLost = false;
 let contextLostCount = 0;
 let contextRestoredCount = 0;
+let contextRecoveryTimer = 0;
+let contextRestoreGate = null;
 
 canvas.addEventListener('webglcontextlost', (event) => {
   event.preventDefault();
@@ -123,25 +125,28 @@ canvas.addEventListener('webglcontextlost', (event) => {
   contextLostCount++;
   previous = undefined;
   console.warn('[webgl] context lost');
+  player.clearInput();
   hud.setSceneLoading('加载中…', null);
+  clearTimeout(contextRecoveryTimer);
+  contextRecoveryTimer = setTimeout(() => {
+    if (contextLost) {
+      hud.setSceneLoading('画面未能恢复。可重试并从已保存的进度继续。', () => location.reload());
+    }
+  }, 8000);
 });
 canvas.addEventListener('webglcontextrestored', () => {
   contextLost = false;
   contextRestoredCount++;
   previous = undefined;
+  clearTimeout(contextRecoveryTimer);
   resize();
   noise.needsUpdate = true;
-  const currentScene = manager.current?.scene;
-  if (currentScene) {
-    const textures = collectSceneTextures(currentScene);
-    for (const tex of textures) {
-      tex.needsUpdate = true;
-      try { renderer.initTexture(tex); } catch {}
-    }
-    try { renderer.initTexture(noise); } catch {}
-    try { renderer.compile(currentScene, shotCamera ?? camera); } catch {}
-  }
-  hud.setSceneLoading(null);
+  // Three resets its own resources. Reuse the normal staged upload gate
+  // instead of uploading the entire scene synchronously in a restore event.
+  const gate = manager.current?.prepareRender;
+  gate?.invalidateGpu?.();
+  contextRestoreGate = manager.canRenderScene ? gate ?? null : null;
+  hud.setSceneLoading(gate ? '加载中…' : null);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) audio.stop();
@@ -224,6 +229,10 @@ function startGame() {
       previous = undefined;
       return;
     }
+    if (contextRestoreGate) {
+      if (!contextRestoreGate()) return;
+      contextRestoreGate = null;
+    }
     const frameTime = previous === undefined ? 0 : now - previous;
     const delta = Math.min(frameTime / 1000, 0.06);
     previous = now;
@@ -235,7 +244,9 @@ function startGame() {
       resolution.startAct();
       if (landscape.mobile) boundMobileShadows(manager.current.scene);
     } else if (frameTime && manager.phase === 'idle') resolution.sample(frameTime);
-    if (manager.current.renderReady !== false) post.render(manager.current.scene, shotCamera ?? camera, manager.current.look, time);
+    if (manager.canRenderScene && manager.current.renderReady !== false) {
+      post.render(manager.current.scene, shotCamera ?? camera, manager.current.look, time);
+    }
     frames++;
   });
   if (shot?.length === 4 && shot.every(Number.isFinite)) {

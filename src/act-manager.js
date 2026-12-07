@@ -54,6 +54,10 @@ export class ActManager {
     this.context.player.clearInput();
   }
 
+  get canRenderScene() {
+    return Boolean(this.current && (this.phase !== 'in' || this.revealed));
+  }
+
   findInteraction() {
     const { player } = this.context;
     if (this.phase !== 'idle' || !player.enabled || !this.current.canMove()) return null;
@@ -87,8 +91,10 @@ export class ActManager {
         this.revealed = true;
         this.current.scene.updateMatrixWorld(true);
         this.context.player.updateCamera(0);
+        // Draw the first complete frame behind the fully opaque curtain.
+      } else {
+        this.opacity = Math.max(0, this.opacity - fadeStep / FADE_SECONDS);
       }
-      this.opacity = Math.max(0, this.opacity - fadeStep / FADE_SECONDS);
       if (this.opacity === 0) {
         this.phase = 'idle';
         if (this.transitionStart !== null) {

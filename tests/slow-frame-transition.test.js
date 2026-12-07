@@ -54,9 +54,15 @@ test('ActManager curtain fade finishes in bounded real time at 1 FPS while still
   for (let i = 0; i < 5; i++) manager.update(0.06, true, 1.0);
   assert.equal(manager.phase, 'in');
   assert.equal(manager.opacity, 1);
+  assert.equal(manager.canRenderScene, false, 'an unready scene must never be sent to the GPU behind the curtain');
+
+  ready = true;
+  manager.update(0.06, true, 1.0);
+  assert.equal(manager.canRenderScene, true);
+  assert.equal(manager.opacity, 1, 'the first complete frame is drawn before the curtain opens');
+  assert.equal(fakePlayer.enabled, false);
 
   // 渲染就绪后，应在有界帧数内完成淡入
-  ready = true;
   let fadeInFrames = 0;
   while (manager.phase !== 'idle' && fadeInFrames < 10) {
     manager.update(0.06, true, 1.0);
