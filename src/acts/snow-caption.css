@@ -33,7 +33,8 @@
 /* Phone landscape: leave desktop and tablet typography unchanged. */
 @media (orientation: landscape) and (pointer: coarse) and (max-height: 520px) {
   html[data-game-mobile] :is(#winter-stoat-caption, #winter-steel-egg-caption) {
-    font-size: clamp(.9375rem, 4dvh, 1rem);
+    font-size: clamp(.875rem, 3.7dvh, .9375rem);
+    bottom: max(66px, calc(env(safe-area-inset-bottom) + 46px));
     padding-inline-start: max(.5rem, env(safe-area-inset-left));
     padding-inline-end: max(.5rem, env(safe-area-inset-right));
     white-space: normal;
