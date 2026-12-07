@@ -180,7 +180,8 @@ export async function runDownloadGate({
         loaded += state.itemLoaded.get(item.url) || 0;
       }
     }
-    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    const allCached = manifest.every(({ url }) => state.cachedSet.has(url));
+    const percent = total > 0 ? Math.min(allCached ? 100 : 99, Math.round((loaded / total) * 100)) : 0;
     return { loaded, total, percent, doneCount: state.cachedSet.size, totalCount: manifest.length };
   }
 
@@ -301,61 +302,92 @@ export async function runDownloadGate({
       return await p;
     }
 
-    async function tryReassemble(tracker, recoveredCorrupt = false) {
+    const chunkRepairs = new Map();
+
+    function repairChunk(chunk) {
+      if (chunkRepairs.has(chunk.key)) return chunkRepairs.get(chunk.key);
+      state.cachedChunkKeys.delete(chunk.key);
+      state.chunkLoaded.set(chunk.key, 0);
+      const url = canonicalAssetUrl(new URL(chunkBase + chunk.path, originBase).href);
+      const repair = ensureChunkDownloaded(chunk, url, (received) => {
+        state.chunkLoaded.set(chunk.key, Math.min(received, chunk.wireBytes));
+        renderProgress();
+      }).then((result) => {
+        if (!result.quotaExceeded && !isCacheWriteLimited()) {
+          state.cachedChunkKeys.add(chunk.key);
+          state.chunkLoaded.set(chunk.key, chunk.wireBytes);
+        }
+        return result;
+      });
+      // Retain one repair result (not the bytes) per key for all referring files.
+      chunkRepairs.set(chunk.key, repair);
+      return repair;
+    }
+
+    async function tryReassemble(tracker) {
       if (tracker.reassembling || tracker.failed || tracker.remaining > 0 || stopForQuota) return;
       tracker.reassembling = true;
+      const repairedKeys = new Set();
+      const uniqueKeys = new Set(tracker.chunkEntry.chunks.map((c) => c.key));
+      const reportFailure = (error) => {
+        tracker.failed = true;
+        failedItems.push({ item: tracker.item, error });
+      };
+      const reportQuota = () => {
+        stopForQuota = true;
+        state.storageLimited = true;
+        reportFailure(new Error('本地存储空间不足'));
+      };
       try {
-        const uniqueKeys = new Set(tracker.chunkEntry.chunks.map((c) => c.key));
-        const keepChunkKeys = new Set();
-        for (const k of uniqueKeys) {
-          if ((chunkRefCount.get(k) || 0) > 1) keepChunkKeys.add(k);
-        }
-        const res = await reassembleChunkedAsset(tracker.chunkEntry, tracker.item.url, { keepChunkKeys });
-        if (res.quotaExceeded || isCacheWriteLimited()) {
-          stopForQuota = true;
-          state.storageLimited = true;
-          failedItems.push({ item: tracker.item, error: new Error('本地存储空间不足') });
-          return;
-        }
-        for (const k of uniqueKeys) {
-          const nextRef = Math.max(0, (chunkRefCount.get(k) || 1) - 1);
-          chunkRefCount.set(k, nextRef);
-        }
-        for (const deletedKey of res.deletedChunkKeys) {
-          state.cachedChunkKeys.delete(deletedKey);
-        }
-        const totalWire = state.itemTotal.get(tracker.item.url) || tracker.item.bytes;
-        state.itemLoaded.set(tracker.item.url, totalWire);
-        state.cachedSet.add(tracker.item.url);
-        maybeTriggerWarmStart();
-      } catch (error) {
-        console.warn('分块重组失败', tracker.item.path, error);
-        if (error?.corruptChunkKey && !recoveredCorrupt) {
-          const badKey = error.corruptChunkKey;
-          state.cachedChunkKeys.delete(badKey);
-          state.chunkLoaded.set(badKey, 0);
-          const badChunk = tracker.chunkEntry.chunks.find((c) => c.key === badKey);
-          if (badChunk) {
-            const badUrl = canonicalAssetUrl(new URL(chunkBase + badChunk.path, originBase).href);
+        while (!stopForQuota) {
+          try {
+            const keepChunkKeys = new Set();
+            for (const k of uniqueKeys) {
+              if ((chunkRefCount.get(k) || 0) > 1) keepChunkKeys.add(k);
+            }
+            const res = await reassembleChunkedAsset(tracker.chunkEntry, tracker.item.url, { keepChunkKeys });
+            if (res.quotaExceeded || isCacheWriteLimited()) {
+              reportQuota();
+              return;
+            }
+            for (const k of uniqueKeys) {
+              const nextRef = Math.max(0, (chunkRefCount.get(k) || 1) - 1);
+              chunkRefCount.set(k, nextRef);
+            }
+            for (const deletedKey of res.deletedChunkKeys) {
+              state.cachedChunkKeys.delete(deletedKey);
+            }
+            const totalWire = state.itemTotal.get(tracker.item.url) || tracker.item.bytes;
+            state.itemLoaded.set(tracker.item.url, totalWire);
+            state.cachedSet.add(tracker.item.url);
+            maybeTriggerWarmStart();
+            return;
+          } catch (error) {
+            console.warn('分块重组失败', tracker.item.path, error);
+            const badKey = error?.corruptChunkKey;
+            const badChunk = badKey && tracker.chunkEntry.chunks.find((c) => c.key === badKey);
+            if (!badChunk || repairedKeys.has(badKey) || stopForQuota) {
+              if (badKey) {
+                state.cachedChunkKeys.delete(badKey);
+                state.chunkLoaded.set(badKey, 0);
+              }
+              reportFailure(error);
+              return;
+            }
+            repairedKeys.add(badKey);
             try {
-              const redown = await ensureChunkDownloaded(badChunk, badUrl, (received) => {
-                state.chunkLoaded.set(badChunk.key, Math.min(received, badChunk.wireBytes));
-                renderProgress();
-              });
-              if (!redown.quotaExceeded && !isCacheWriteLimited()) {
-                state.cachedChunkKeys.add(badChunk.key);
-                state.chunkLoaded.set(badChunk.key, badChunk.wireBytes);
-                tracker.reassembling = false;
-                await tryReassemble(tracker, true);
+              const result = await repairChunk(badChunk);
+              if (result.quotaExceeded || isCacheWriteLimited()) {
+                reportQuota();
                 return;
               }
-            } catch (redownErr) {
-              console.warn('损坏分块重拉失败', tracker.item.path, badKey, redownErr);
+            } catch (repairError) {
+              console.warn('损坏分块重拉失败', tracker.item.path, badKey, repairError);
+              reportFailure(repairError);
+              return;
             }
           }
         }
-        tracker.failed = true;
-        failedItems.push({ item: tracker.item, error });
       } finally {
         renderProgress();
       }

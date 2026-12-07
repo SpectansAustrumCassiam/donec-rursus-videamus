@@ -979,13 +979,19 @@ test('downloadAndVerifyChunk never cancels a steady slow stream and completes in
   }
 });
 
-test('shared content-addressed chunks stay persisted until all referencing files finish and corrupt cached chunks re-fetch', async () => {
+for (const mode of ['shared', 'two-missing', 'repeat-missing']) test({
+  shared: 'shared content-addressed chunks stay persisted until all referencing files finish and corrupt cached chunks re-fetch',
+  'two-missing': 'opening gate repairs two distinct missing chunks during reassembly and does not round up to 100%',
+  'repeat-missing': 'opening gate attempts a repair only once for the same repeatedly missing chunk',
+}[mode], async () => {
   const prevFetch = globalThis.fetch;
   const prevCaches = globalThis.caches;
   const prevDoc = globalThis.document;
   const prevLoc = globalThis.location;
 
   const buckets = new Map();
+  const disappearOnRead = new Set();
+  let observedIncompletePercent;
   globalThis.caches = {
     async open(name) {
       if (!buckets.has(name)) buckets.set(name, new Map());
@@ -993,7 +999,13 @@ test('shared content-addressed chunks stay persisted until all referencing files
       return {
         async keys() { return [...store.keys()].map(url => ({ url })); },
         async match(key) {
-          const buf = store.get(typeof key === 'string' ? key : key.url);
+          const url = typeof key === 'string' ? key : key.url;
+          if (name === CHUNK_CACHE_NAME && disappearOnRead.has(url)) {
+            if (mode === 'two-missing') disappearOnRead.delete(url);
+            observedIncompletePercent = els.get('download-progress-percent').textContent;
+            return undefined;
+          }
+          const buf = store.get(url);
           return buf ? new Response(buf.slice(0), { status: 200 }) : undefined;
         },
         async put(key, res) {
@@ -1013,7 +1025,7 @@ test('shared content-addressed chunks stay persisted until all referencing files
   ]) {
     const listeners = new Map();
     els.set(id, {
-      id, hidden: false, textContent: '', style: {},
+      id, hidden: id === 'download-retry', textContent: '', style: {},
       setAttribute() {},
       addEventListener(t, fn) { listeners.set(t, fn); },
       click() { listeners.get('click')?.(); },
@@ -1054,7 +1066,16 @@ test('shared content-addressed chunks stay persisted until all referencing files
 
     // Pre-seed a CORRUPT cached shared chunk -> must be detected by SHA-256 check, cleared, and re-fetched
     const chunkStore = await globalThis.caches.open(CHUNK_CACHE_NAME);
-    await chunkStore.put(`http://localhost/__drv_chunk__/${cShared.key}`, new Response(new Uint8Array([99, 99, 99, 99])));
+    const keyUrl = chunk => `http://localhost/__drv_chunk__/${chunk.key}`;
+    if (mode === 'shared') {
+      await chunkStore.put(keyUrl(cShared), new Response(new Uint8Array([99, 99, 99, 99])));
+    } else {
+      for (const [chunk, bytes] of [[cShared, shared], [cUniqA, uniqA], [cUniqB, uniqB]]) {
+        await chunkStore.put(keyUrl(chunk), new Response(bytes));
+      }
+      disappearOnRead.add(keyUrl(cShared));
+      if (mode === 'two-missing') disappearOnRead.add(keyUrl(cUniqA));
+    }
 
     const fetchCounts = new Map();
     globalThis.fetch = async (url) => {
@@ -1078,7 +1099,29 @@ test('shared content-addressed chunks stay persisted until all referencing files
     });
     await new Promise(r => setTimeout(r, 15));
     els.get('download-start').click();
-    await p;
+    if (mode === 'repeat-missing') {
+      const deadline = performance.now() + 1000;
+      while (els.get('download-retry').hidden && performance.now() < deadline) {
+        await new Promise(r => setTimeout(r, 5));
+      }
+      assert.equal(entered, false);
+      assert.equal(els.get('download-retry').hidden, false);
+      assert.equal(fetchCounts.get(cShared.path), 1, 'one shared repair even with multiple referring files');
+      assert.ok(Number.parseInt(observedIncompletePercent, 10) < 100);
+      return;
+    }
+
+    let timeout;
+    try {
+      await Promise.race([p, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('missing chunks were not repaired')), 1000);
+      })]);
+    } finally { clearTimeout(timeout); }
+    if (mode === 'two-missing') {
+      assert.equal(fetchCounts.get(cUniqA.path), 1);
+      assert.equal(fetchCounts.get(cUniqB.path), undefined);
+      assert.ok(Number.parseInt(observedIncompletePercent, 10) < 100);
+    }
 
     assert.equal(entered, true);
     assert.equal(await sha256Hex(await readCachedAsset('http://localhost/models/a.glb')), hFullA);
