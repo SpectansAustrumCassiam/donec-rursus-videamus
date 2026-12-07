@@ -271,6 +271,11 @@ const seaFragment = /* glsl */ `
     return clamp(f * smoothstep(0.03, 0.28, cov), 0.0, 1.0);
   }
 
+  // Distance is signed; GLSL pow(d, 2.0) is undefined when d < 0.
+  float foamGaussian(float d) {
+    return exp(-(d * d));
+  }
+
   void main() {
     vec2 p = vWorld.xz;
     float sd = coastline(p);
@@ -323,14 +328,14 @@ const seaFragment = /* glsl */ `
       vec2 fq = vec2(p.x - film.x * 0.75, p.y);
       float fm = lace(fq, cov);
       float edgeDist = behind + (vnoise(p * vec2(3.5, 2.5) + 3.0) - 0.5) * 0.06;
-      float edgeGauss = exp(-pow((edgeDist - 0.04) / 0.055, 2.0)) * (0.72 + 0.28 * vnoise(p * vec2(24.0, 10.0)));
+      float edgeGauss = foamGaussian((edgeDist - 0.04) / 0.055) * (0.72 + 0.28 * vnoise(p * vec2(24.0, 10.0)));
       fm = max(fm, smoothstep(0.30, 0.76, edgeGauss));
       shoreFoam = fm * smoothstep(0.0, 0.03, behind) * (1.0 - smoothstep(26.0, 74.0, dist));
     }
 
     // 2. 近海多道滚涌白浪（对应图 1 右侧层层推向沙滩的碎浪）
-    float w1 = exp(-pow((sd + 3.6 + 0.75 * sin(p.y * 0.24 - uTime * 0.78)) / 0.52, 2.0));
-    float w2 = exp(-pow((sd + 8.4 + 1.10 * sin(p.y * 0.19 - uTime * 0.60 + 2.2)) / 0.72, 2.0));
+    float w1 = foamGaussian((sd + 3.6 + 0.75 * sin(p.y * 0.24 - uTime * 0.78)) / 0.52);
+    float w2 = foamGaussian((sd + 8.4 + 1.10 * sin(p.y * 0.19 - uTime * 0.60 + 2.2)) / 0.72);
     float offFoam = (w1 * 0.82 + w2 * 0.52) * lace(p * 0.75 + vec2(uTime * 0.16, 0.0), 0.72);
     offFoam *= (1.0 - smoothstep(32.0, 96.0, dist));
 
