@@ -12,6 +12,29 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import { recordTiming } from './perf-timing.js';
 
 const CHUNK_RETRY_BACKOFF_MS = [300, 800, 1800, 3500];
+const PEER_STALL_CHECK_MS = 9000;
+const PEER_PROGRESS_THRESHOLD = 3;
+
+// Speed up recovery of a single stuck connection without imposing a short
+// deadline on a slow link. Only a first request still waiting for headers is
+// eligible, and only when multiple other verified pieces have arrived.
+function waitForChunkHeaders(request, label, timeoutMs, readPeerProgress) {
+  if (!readPeerProgress || timeoutMs <= PEER_STALL_CHECK_MS) {
+    return withTimeout(request, label, timeoutMs);
+  }
+  const start = readPeerProgress();
+  let timer;
+  const peerStall = new Promise((_, reject) => {
+    timer = setInterval(() => {
+      if (readPeerProgress() - start >= PEER_PROGRESS_THRESHOLD) {
+        reject(Object.assign(new Error(label + ': 响应卡住，正在重连'), { reason: 'isolated_header_stall' }));
+      }
+    }, PEER_STALL_CHECK_MS);
+  });
+  return withTimeout(Promise.race([request, peerStall]), label, timeoutMs)
+    .finally(() => clearInterval(timer));
+}
+
 
 export async function sha256Hex(bytes) {
   const buf = bytes instanceof ArrayBuffer
@@ -47,6 +70,7 @@ export async function downloadAndVerifyChunk(chunk, chunkUrl, {
   refresh = false,
   onProgress = null,
   onThroughput = null,
+  readPeerProgress = null,
 } = {}) {
   if (!refresh) {
     const existing = await readCachedChunk(chunk.key);
@@ -83,10 +107,11 @@ export async function downloadAndVerifyChunk(chunk, chunkUrl, {
       const fresh = refresh || attempt > 0;
       const reqUrl = fresh && !resume ? chunkUrl + (chunkUrl.includes('?') ? '&' : '?') + 'retry=' + Date.now() : chunkUrl;
       const headers = resume ? { Range: `bytes=${received}-`, 'If-Range': validator } : undefined;
-      const response = await withTimeout(
+      const response = await waitForChunkHeaders(
         fetch(reqUrl, { headers, cache: resume ? 'no-store' : fresh ? 'reload' : 'default', signal: controller.signal }),
         `分块 ${chunk.key}`,
         responseMs,
+        attempt === 0 ? readPeerProgress : null,
       );
       if (resume && (response.status === 412 || response.status === 416)) {
         resetPartial();

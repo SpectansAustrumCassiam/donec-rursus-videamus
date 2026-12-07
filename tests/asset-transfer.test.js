@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { fetchAsset, fetchGltf, setModelTimeouts } from '../src/art/source-gltf.js';
 import {
   ASSET_CACHE_NAME,
@@ -14,7 +15,7 @@ import {
 } from '../src/asset-cache.js';
 import { runDownloadGate } from '../src/download-gate.js';
 
-function createFakeCacheStorage({ failPutPredicate = null } = {}) {
+function createFakeCacheStorage({ failPutPredicate = null, beforePut = null } = {}) {
   const buckets = new Map();
   return {
     buckets,
@@ -32,6 +33,7 @@ function createFakeCacheStorage({ failPutPredicate = null } = {}) {
             err.name = 'QuotaExceededError';
             throw err;
           }
+          if (beforePut) await beforePut(key);
           const body = await response.arrayBuffer();
           store.set(key, new Response(body, { status: response.status, headers: response.headers }));
         },
@@ -305,3 +307,75 @@ test('unsupported Cache Storage refuses on-demand entry and prompts user to open
     globalThis.location = prevLoc;
   }
 });
+
+test('download continues while a verified file is assembled, but stays gated until both are on disk', async (t) => {
+  const saved = { caches: globalThis.caches, document: globalThis.document, location: globalThis.location };
+  const { els, document } = createFakeGateDom();
+  let releaseFirst, startedAssembly, fetchedSecond;
+  const firstMayFinish = new Promise(r => { releaseFirst = r; });
+  const firstAssembly = new Promise(r => { startedAssembly = r; });
+  const secondFetch = new Promise(r => { fetchedSecond = r; });
+  const fake = createFakeCacheStorage({
+    beforePut: async key => {
+      if (key === 'http://localhost/first.glb') {
+        startedAssembly();
+        await firstMayFinish;
+      }
+    },
+  });
+  Object.assign(globalThis, { caches: fake, document, location: { protocol: 'https:', href: 'http://localhost/' } });
+  const manifest = ['first', 'second'].map(id => ({
+    path: id+'.glb', url: 'http://localhost/'+id+'.glb', label: id, bytes: 4,
+  }));
+  const payloads = [Uint8Array.of(1, 2, 3, 4), Uint8Array.of(5, 6, 7, 8)];
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  const override = { files: Object.fromEntries(manifest.map(({path}, i) => [path, {
+    path, bytes: 4, contentType: 'model/gltf-binary', sha256: sha256(payloads[i]),
+    chunks: [{ key: 'piece'+i, path: 'piece'+i, rawBytes: 4, wireBytes: 4, sha256: sha256(payloads[i]), gz: false }],
+  }])) };
+  const seen = [];
+  let entered = false;
+  let gate;
+  try {
+    await clearGameAssetCache();
+    setModelTimeouts({ responseMs: 1000, stallMs: 1000 });
+    t.mock.method(globalThis, 'fetch', async url => {
+      const name = new URL(url).pathname;
+      seen.push(name);
+      if (name === '/piece0') return new Response(payloads[0]);
+      if (name === '/piece1') { fetchedSecond(); return new Response(payloads[1]); }
+      throw new Error('Unexpected request '+url);
+    });
+    gate = runDownloadGate({ onReady: () => { entered = true; }, concurrency: 1,
+      manifest, useChunkedDownload: true, chunkManifestOverride: override });
+    for (let i=0; i<10; i++) await new Promise(r => setImmediate(r));
+    els['download-start'].click();
+    await withTestDeadline(firstAssembly);
+    await withTestDeadline(secondFetch);
+    assert.equal(entered, false);
+    assert.equal(await readCachedAsset(manifest[0].url), null);
+    releaseFirst();
+    await withTestDeadline(gate);
+    assert.equal(entered, true);
+    assert.deepEqual(seen, ['/piece0', '/piece1']);
+    for (let i=0; i<2; i++) {
+      assert.deepEqual(new Uint8Array(await readCachedAsset(manifest[i].url)), payloads[i]);
+    }
+  } finally {
+    releaseFirst();
+    if (gate) await withTestDeadline(gate).catch(() => {});
+    await clearGameAssetCache();
+    Object.assign(globalThis, saved);
+  }
+});
+
+async function withTestDeadline(promise) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for download pipeline')), 1500);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

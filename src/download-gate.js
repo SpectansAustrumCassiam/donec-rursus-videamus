@@ -265,6 +265,7 @@ export async function runDownloadGate({
     const originBase = globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/';
     const tasks = [];
     const inFlightChunks = new Map();
+    let completedNetworkChunks = 0;
 
     for (const item of orderedItems) {
       const chunkEntry = getChunkEntry(item);
@@ -302,7 +303,12 @@ export async function runDownloadGate({
       if (inFlightChunks.has(chunk.key)) {
         return await inFlightChunks.get(chunk.key);
       }
-      const p = downloadAndVerifyChunk(chunk, chunkUrl, { refresh: isRetry, onProgress })
+      const p = downloadAndVerifyChunk(chunk, chunkUrl, {
+        refresh: isRetry, onProgress, readPeerProgress: () => completedNetworkChunks,
+      }).then((result) => {
+        if (!result.reused && !result.quotaExceeded) completedNetworkChunks++;
+        return result;
+      })
         .finally(() => { inFlightChunks.delete(chunk.key); });
       inFlightChunks.set(chunk.key, p);
       return await p;
@@ -399,11 +405,33 @@ export async function runDownloadGate({
       }
     }
 
+    // Keep network workers fetching while completed files are checked and
+    // assembled. Serialize the disk-heavy work and bound the number of files
+    // waiting on it so slower devices do not accumulate temporary cache data.
+    const queuedAssemblies = new Set();
+    let assemblyTail = Promise.resolve();
+    const maxPendingAssemblies = 2;
+
+    async function enqueueAssembly(tracker) {
+      while (queuedAssemblies.size >= maxPendingAssemblies && !stopForQuota) {
+        await Promise.race(queuedAssemblies);
+      }
+      if (stopForQuota) return;
+      const job = assemblyTail.then(() => {
+        if (!stopForQuota) return tryReassemble(tracker);
+      }).catch((error) => {
+        tracker.failed = true;
+        failedItems.push({ item: tracker.item, error });
+      }).finally(() => queuedAssemblies.delete(job));
+      queuedAssemblies.add(job);
+      assemblyTail = job;
+    }
+
     async function worker() {
       while (cursor < tasks.length && !stopForQuota) {
         const task = tasks[cursor++];
         if (task.kind === 'reassemble') {
-          await tryReassemble(task.tracker);
+          await enqueueAssembly(task.tracker);
           continue;
         }
         if (task.kind === 'chunk') {
@@ -430,7 +458,7 @@ export async function runDownloadGate({
             tracker.remaining = Math.max(0, tracker.remaining - 1);
             renderProgress();
             if (tracker.remaining === 0) {
-              await tryReassemble(tracker);
+              await enqueueAssembly(tracker);
             }
           } catch (error) {
             console.warn('分块下载失败', tracker.item.path, chunk.key, error);
@@ -490,6 +518,7 @@ export async function runDownloadGate({
 
     const workerCount = Math.max(1, Math.min(workerConcurrency, tasks.length));
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await assemblyTail;
     // Free redundant pieces only after the complete original is cached and
     // all chunk workers have settled; keep any pieces another file still needs.
     const usedElsewhere = buildRemainingChunkRefs(manifest);
