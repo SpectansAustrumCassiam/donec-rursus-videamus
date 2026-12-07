@@ -14,6 +14,19 @@ export function createFoxModel(ground, options = {}) {
       node.frustumCulled = false;
       node.castShadow = true;
       node.receiveShadow = true;
+      // A small texture-driven fill keeps the original fur readable from the
+      // shadow side in 岸. It reuses the albedo; no new asset or shadow pass.
+      if (options.duskFill > 0) {
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) {
+          if (material.isMeshStandardMaterial && material.map && !material.emissiveMap
+            && material.emissive.getHex() === 0) {
+            material.emissiveMap = material.map;
+            material.emissive.setHex(0xffeadb);
+            material.emissiveIntensity = options.duskFill;
+          }
+        }
+      }
       const fur = node.material.name === 'FoxFurCards';
       if (fur) {
         node.material.alphaTest = 0.18; node.material.transparent = false;

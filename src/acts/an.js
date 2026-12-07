@@ -92,7 +92,7 @@ export function createAn(context) {
     },
   };
 
-  const fox = createFoxModel(combinedGround);
+  const fox = createFoxModel(combinedGround, { duskFill: 0.10 });
   scene.add(fox.root);
 
   const leavePawPrint = (contact) => {
