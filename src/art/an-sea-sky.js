@@ -125,7 +125,10 @@ const skyFragment = /* glsl */ `
 
     // 两层流动柔和暮云
     float lon = atan(ray.x, -ray.z) / 6.2831853 + 0.5;
-    vec2 uv1 = vec2(lon * 4.5 - fract(uTime / 90.0), h * 2.2 + 0.15);
+    // A shift of five tiles is also whole tiles at the warp (0.6x) and
+    // detail (2.8x) scales; wrapping every single tile jumps those layers.
+    float cloudDrift = mod(uTime / 90.0, 5.0);
+    vec2 uv1 = vec2(lon * 4.5 - cloudDrift, h * 2.2 + 0.15);
     vec2 warp = (texture2D(uNoise, uv1 * 0.6 + 0.21).rg - 0.5) * vec2(0.055, 0.16);
     float broad = texture2D(uNoise, uv1 + warp).r;
     float fine  = texture2D(uNoise, uv1 * 2.8 + warp * 1.3 + 0.33).g;
