@@ -7,7 +7,9 @@ html[data-game-portrait] #game-portrait-hint {
   width: var(--game-width, 100vw);
   height: var(--game-height, 100dvh);
   display: grid;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
   box-sizing: border-box;
   margin: 0;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -15,6 +17,18 @@ html[data-game-portrait] #game-portrait-hint {
   color: #f0e5d0;
   font: 400 1.1rem/1.4 "Songti SC", serif;
   touch-action: none;
+}
+
+#game-portrait-hint button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #e0c9a070;
+  border-radius: 5px;
+  background: #232a32;
+  color: inherit;
+  font: inherit;
+  font-size: .9em;
+  touch-action: manipulation;
 }
 
 html[data-game-mobile] :is(#world,#veil,#story-title,#ending-title) {
