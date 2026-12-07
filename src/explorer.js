@@ -77,10 +77,8 @@ export class Explorer {
     });
     canvas.addEventListener('pointerdown', (event) => {
       if (!this.enabled || this.locked || this.drag || event.button !== 0) return;
-      if (event.pointerType === 'touch') {
-        const bounds = canvas.getBoundingClientRect();
-        if (event.clientX < bounds.left + bounds.width * .42) return;
-      }
+      // The movement stick is a separate hit target. Dragging anywhere on the canvas
+      // should rotate the view, including the open space to the left of the actor.
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(event.pointerId);
       this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
