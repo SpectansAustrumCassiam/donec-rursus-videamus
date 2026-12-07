@@ -19,7 +19,7 @@ import './style.css';
 import { boundMobileShadows, createLandscape } from './landscape.js';
 import { clearGameAssetCache, ASSET_CACHE_NAME } from './asset-cache.js';
 import { runDownloadGate } from './download-gate.js';
-import { collectSceneTextures } from './art/source-gltf.js';
+import { collectSceneTextures, requireCachedSceneAssets } from './art/source-gltf.js';
 import { getPerfReport, recordTiming } from './perf-timing.js';
 
 const world = document.querySelector('#world');
@@ -159,7 +159,10 @@ const ACT_PRIORITY_ASSETS = {
     'textures/island-reliefs/seated-height.png', 'textures/island-reliefs/walking-height.png',
   ],
   beach: ['models/fox.glb', 'models/狐狸.glb', 'models/chengye-seated.glb', 'models/程野model.glb'],
-  kongshui: ['models/fox.glb', 'models/狐狸.glb', 'models/silver-fish.glb', 'models/龙椅.glb'],
+  kongshui: [
+    'models/fox.glb', 'models/狐狸.glb', 'models/silver-fish.glb', 'models/龙椅.glb',
+    'models/麻辣烫red.glb', 'models/麻辣烫blue.glb', 'models/麻辣烫purple.glb',
+  ],
 };
 let previous, time = 0;
 let frames = 0, fpsStart = performance.now(), sampledAct = null;
@@ -260,7 +263,12 @@ window.__csya.fps = () => { const f = frames / ((performance.now() - fpsStart) /
 renderer.info.autoReset = true;
 
 void runDownloadGate({
-  onReady: startGame,
+  onReady() {
+    if (import.meta.env.PROD && location.protocol !== 'file:' && document.getElementById('download-gate')) {
+      requireCachedSceneAssets();
+    }
+    startGame();
+  },
   onWarmStart: warmStartAct,
   priorityPaths: ACT_PRIORITY_ASSETS[start] ?? [],
 });

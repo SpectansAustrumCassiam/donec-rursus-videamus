@@ -28,6 +28,18 @@ export const originalModels = Object.freeze({
 });
 
 const pending = new Map();
+let sceneAssetsCacheOnly = false;
+
+// The web entry point enables this only after the opening download gate.
+export function requireCachedSceneAssets() {
+  sceneAssetsCacheOnly = true;
+}
+
+class SceneCacheMissError extends Error {
+  constructor(label) {
+    super(`${label}: 已下载的本地资源不可用`);
+  }
+}
 const timeoutConfig = {
   responseMs: 45000,
   stallMs: 30000,
@@ -440,16 +452,18 @@ export async function fetchAsset(url, label, {
   resumable = false,
   expectedBytes = 0,
 } = {}) {
-  if (!refresh && !discardBody) {
+  // An in-game Retry retries local decoding/initialization, not the download.
+  if (sceneAssetsCacheOnly || (!refresh && !discardBody)) {
     const tCache = performance.now();
     const cached = await readCachedAsset(url, { asBlob });
     if (cached) {
       recordTiming('cacheRead', label, performance.now() - tCache);
       const size = asBlob ? cached.size : cached.byteLength;
       onProgress?.(size, size);
-      return cached;
+      return discardBody ? null : cached;
     }
   }
+  if (sceneAssetsCacheOnly) throw new SceneCacheMissError(label);
 
   if (resumable) {
     return fetchResumableAsset(url, label, { refresh, onProgress, storeInCache, discardBody, asBlob, expectedBytes });
@@ -522,7 +536,13 @@ export async function fetchExternalGltf(url, label, { refresh = false } = {}) {
   }));
   const objects = new Map(assets.map(([href, blob]) => [href, URL.createObjectURL(blob)]));
   const manager = new LoadingManager();
-  manager.setURLModifier(path => objects.get(path) ?? path);
+  manager.setURLModifier(path => {
+    if (/^(data|blob):/i.test(path)) return path;
+    const object = objects.get(new URL(path, base).href);
+    if (object) return object;
+    if (sceneAssetsCacheOnly) throw new SceneCacheMissError(label);
+    return path;
+  });
   try {
     return await new GLTFLoader(manager).parseAsync(data, new URL('.', base).href);
   } finally {
@@ -688,8 +708,12 @@ export function prepareModels(hud, models) {
   if (failed.length) {
     console.warn('资源加载失败:', failed.map(({ label, load }) => `${label}: ${load.error?.message || load.error}`));
   }
+  const missingLocal = failed.some(({ load }) => load.error instanceof SceneCacheMissError);
+  const status = missingLocal
+    ? '本地资源不可用。请先重试；若仍失败，刷新网页并在开局下载页补齐。'
+    : '加载失败，请重试。';
   hud?.setSceneLoading(
-    !waiting.length ? null : failed.length ? '加载失败，请重试。' : '加载中…',
+    !waiting.length ? null : failed.length ? status : '加载中…',
     failed.length ? () => failed.forEach(({ load }) => load.retry()) : null,
   );
   return !waiting.length;
